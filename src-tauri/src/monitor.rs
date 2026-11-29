@@ -1327,16 +1327,21 @@ mod tests {
 
     #[test]
     fn bots_are_never_looked_up() {
-        let bot = ArenaVehicle {
+        let colon_bot = ArenaVehicle {
             player_id: 0,
             name: ":IDS_OP_BOT".into(),
             relation: Relation::Enemy,
             ship_id: 1,
         };
-        assert_eq!(
-            empty_roster().stats_for(&bot, &ShipResults::default(), None, StatMode::Random),
-            PlayerStats::Bot
-        );
+        let operations_bot = vehicle("IDS_OP_02_02_BOT_01_1", Relation::Ally, 1);
+        for bot in [colon_bot, operations_bot] {
+            assert_eq!(
+                empty_roster().stats_for(&bot, &ShipResults::default(), None, StatMode::Operations),
+                PlayerStats::Bot,
+                "{}",
+                bot.name
+            );
+        }
     }
 
     #[test]

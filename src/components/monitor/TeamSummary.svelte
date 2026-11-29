@@ -10,10 +10,11 @@
     players: Player[];
     settings: Settings;
     rated?: boolean;
+    solo: boolean;
     suffix?: string;
   }
 
-  let { title, titleId, players, settings, rated = true, suffix = "" }: Props = $props();
+  let { title, titleId, players, settings, rated = true, solo, suffix = "" }: Props = $props();
 
   interface Figure {
     id: string;
@@ -24,7 +25,7 @@
     rated: boolean;
   }
 
-  const summary = $derived(summarizeTeam(players, settings.teamAverage, settings.soloStats));
+  const summary = $derived(summarizeTeam(players, settings.teamAverage, solo));
   const method = $derived(averageName(settings.teamAverage));
 
   const allFigures = $derived<Figure[]>([
@@ -91,7 +92,7 @@
     {/each}
   </dl>
   <p class="coverage" title={method}>
-    {coverageLabel(summary)} <span class="method">· {settings.teamAverage}{settings.soloStats ? " · solo" : ""}</span>
+    {coverageLabel(summary)} <span class="method">· {settings.teamAverage}{solo ? " · solo" : ""}</span>
   </p>
 </header>
 

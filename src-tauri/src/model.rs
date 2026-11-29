@@ -166,11 +166,12 @@ pub enum StatMode {
     Ranked,
     Coop,
     Operations,
+    Clan,
 }
 
 impl StatMode {
     pub fn is_player_versus_player(self) -> bool {
-        matches!(self, StatMode::Random | StatMode::Ranked)
+        matches!(self, StatMode::Random | StatMode::Ranked | StatMode::Clan)
     }
 }
 
@@ -264,6 +265,14 @@ pub struct StatLine {
 }
 
 impl StatLine {
+    pub fn without_damage_and_frags(self) -> StatLine {
+        StatLine {
+            avg_damage: None,
+            avg_frags: None,
+            ..self
+        }
+    }
+
     pub fn from_totals(totals: Totals, personal_rating: Option<f64>) -> StatLine {
         StatLine {
             battles: totals.battles,

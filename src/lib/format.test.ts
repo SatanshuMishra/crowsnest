@@ -192,6 +192,7 @@ describe("statistics source", () => {
     expect(sourceTag(RANDOM_SOURCE)).toBeNull();
     expect(sourceTag({ mode: "random", fallback: true })).toBe("Random");
     expect(sourceTag({ mode: "coop", fallback: false })).toBe("Co-op");
+    expect(sourceTag({ mode: "clan", fallback: false })).toBe("Clan");
   });
 
   it("explains a fallback in terms of the match being played", () => {

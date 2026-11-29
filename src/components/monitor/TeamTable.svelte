@@ -2,7 +2,7 @@
   import PlayerRow from "./PlayerRow.svelte";
   import TeamSummary from "./TeamSummary.svelte";
   import { fallbackReason, MISSING, RANDOM_SOURCE, sourceTag } from "../../lib/format";
-  import { labelSuffix, statColumns } from "../../lib/team";
+  import { absentKinds, hasSoloSplit, labelSuffix, statColumns } from "../../lib/team";
   import { tiersApply } from "../../lib/tiers";
   import type { Player, Settings, StatSource } from "../../lib/types";
 
@@ -35,9 +35,12 @@
   const rated = $derived(tiersApply(source));
   const tag = $derived(sourceTag(source));
   const reason = $derived(fallbackReason(source, playing));
-  const columns = $derived(statColumns(settings.density, tableWidth || Number.POSITIVE_INFINITY, rated));
+  const columns = $derived(
+    statColumns(settings.density, tableWidth || Number.POSITIVE_INFINITY, absentKinds(source)),
+  );
   const allColumns = $derived([...columns.ship, ...columns.account]);
-  const suffix = $derived(labelSuffix(tag, settings.soloStats));
+  const solo = $derived(settings.soloStats && hasSoloSplit(source.mode));
+  const suffix = $derived(labelSuffix(tag, solo));
 </script>
 
 <section
@@ -46,7 +49,7 @@
   aria-label={summary ? undefined : title}
 >
   {#if summary}
-    <TeamSummary {title} titleId="{id}-title" {players} {settings} {rated} {suffix} />
+    <TeamSummary {title} titleId="{id}-title" {players} {settings} {rated} {solo} {suffix} />
   {/if}
   <p id="{id}-hint" class="visually-hidden">Press Enter to open this player's details.</p>
   {#if reason}
@@ -63,10 +66,10 @@
           <th scope="col" rowspan="2" class="text-head player-head">Player</th>
           <th scope="col" rowspan="2" class="text-head">Ship</th>
           <th scope="colgroup" colspan={columns.ship.length} class="group" title={reason ?? undefined}>
-            This ship{#if tag}<span class="qualifier">{tag}</span>{/if}{#if settings.soloStats}<span class="qualifier">Solo</span>{/if}
+            This ship{#if tag}<span class="qualifier">{tag}</span>{/if}{#if solo}<span class="qualifier">Solo</span>{/if}
           </th>
           <th scope="colgroup" colspan={columns.account.length} class="group" title={reason ?? undefined}>
-            Account{#if tag}<span class="qualifier">{tag}</span>{/if}{#if settings.soloStats}<span class="qualifier">Solo</span>{/if}
+            Account{#if tag}<span class="qualifier">{tag}</span>{/if}{#if solo}<span class="qualifier">Solo</span>{/if}
           </th>
         </tr>
         <tr>
@@ -80,7 +83,7 @@
       </thead>
       <tbody>
         {#each players as player, index (index)}
-          <PlayerRow {player} {columns} {settings} {rated} {suffix} describedBy="{id}-hint" {onopen} />
+          <PlayerRow {player} {columns} {settings} {rated} {solo} {suffix} describedBy="{id}-hint" {onopen} />
         {:else}
           <tr>
             <td class="empty" colspan={2 + allColumns.length}>No players on this team.</td>

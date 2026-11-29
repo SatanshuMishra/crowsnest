@@ -45,7 +45,7 @@ export interface ArenaInfo {
   vehicles: ArenaVehicle[];
 }
 
-export type StatMode = "random" | "ranked" | "coop" | "operations";
+export type StatMode = "random" | "ranked" | "coop" | "operations" | "clan";
 
 export interface StatSource {
   mode: StatMode;

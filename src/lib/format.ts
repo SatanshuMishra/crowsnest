@@ -152,6 +152,7 @@ const STAT_MODES: Record<StatMode, { name: string; battles: string }> = {
   ranked: { name: "Ranked", battles: "ranked battles" },
   coop: { name: "Co-op", battles: "co-op battles" },
   operations: { name: "Operations", battles: "operations" },
+  clan: { name: "Clan", battles: "clan battles" },
 };
 
 export const RANDOM_SOURCE: StatSource = { mode: "random", fallback: false };

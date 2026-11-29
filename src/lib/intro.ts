@@ -64,7 +64,7 @@ export const RELEASES: readonly Release[] = [
     features: [
       {
         title: "Stats by mode",
-        body: "Ranked, Co-op and Operations battles now show each player’s statistics in that mode, or Random battle statistics when the mode has none.",
+        body: "Ranked, Clan, Co-op and Operations battles now show each player’s statistics in that mode, or Random battle statistics when the mode has none.",
         hero: { kind: "glyphs", icons: ["layers"] },
         wash: "green",
       },

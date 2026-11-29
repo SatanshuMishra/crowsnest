@@ -10,17 +10,18 @@
     columns: ColumnGroups;
     settings: Settings;
     rated?: boolean;
+    solo: boolean;
     suffix?: string;
     describedBy: string;
     onopen: (player: Player, row: HTMLTableRowElement) => void;
   }
 
-  let { player, columns, settings, rated = true, suffix = "", describedBy, onopen }: Props = $props();
+  let { player, columns, settings, rated = true, solo, suffix = "", describedBy, onopen }: Props = $props();
 
   let row = $state<HTMLTableRowElement>();
 
   const stats = $derived(player.stats);
-  const lines = $derived(playerLines(player.stats, settings.soloStats));
+  const lines = $derived(playerLines(player.stats, solo));
   const statCount = $derived(columns.ship.length + columns.account.length);
   const allColumns = $derived([...columns.ship, ...columns.account]);
   const isMe = $derived(player.relation === "me");

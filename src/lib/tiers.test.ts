@@ -230,6 +230,7 @@ describe("tiersApply", () => {
     expect(tiersApply({ mode: "random", fallback: false })).toBe(true);
     expect(tiersApply({ mode: "random", fallback: true })).toBe(true);
     expect(tiersApply({ mode: "ranked", fallback: false })).toBe(true);
+    expect(tiersApply({ mode: "clan", fallback: false })).toBe(true);
     expect(tiersApply({ mode: "coop", fallback: false })).toBe(false);
     expect(tiersApply({ mode: "operations", fallback: false })).toBe(false);
   });

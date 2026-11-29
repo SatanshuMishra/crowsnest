@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { Player, PlayerStats, StatLine } from "./types";
+import type { Player, PlayerStats, StatLine, StatSource } from "./types";
 import {
   WEIGHT_CAP,
+  absentKinds,
   averageName,
   averageOf,
   awaitsShipStats,
   columnValue,
   coverageLabel,
+  hasSoloSplit,
   labelSuffix,
   sheetSplits,
+  splitNote,
   median,
   playerLines,
   statColumns,
@@ -238,12 +241,22 @@ describe("statColumns by table width", () => {
 });
 
 describe("mode-aware columns and labels", () => {
+  const shipKinds = (source: StatSource) =>
+    statColumns("comfortable", Number.POSITIVE_INFINITY, absentKinds(source)).ship.map((column) => column.kind);
+
+  it("keeps every column for modes played against other players", () => {
+    for (const mode of ["random", "ranked", "clan"] as const) {
+      expect(shipKinds({ mode, fallback: false })).toEqual(statColumns("comfortable").ship.map((column) => column.kind));
+    }
+  });
+
   it("drops the personal rating column when statistics are not rated", () => {
-    const rated = statColumns("comfortable").ship.map((column) => column.kind);
-    const unrated = statColumns("comfortable", Number.POSITIVE_INFINITY, false).ship.map((column) => column.kind);
-    expect(rated).toContain("personalRating");
-    expect(unrated).not.toContain("personalRating");
-    expect(unrated).toHaveLength(rated.length - 1);
+    expect(shipKinds({ mode: "coop", fallback: false })).toEqual(["battles", "winRate", "damage", "frags", "xp"]);
+  });
+
+  it("drops damage and frags for operations, which Wargaming does not record", () => {
+    expect(shipKinds({ mode: "operations", fallback: false })).toEqual(["battles", "winRate", "xp"]);
+    expect(shipKinds({ mode: "random", fallback: true })).toContain("damage");
   });
 
   it("adds the mode and the solo split to spoken column names", () => {
@@ -259,5 +272,19 @@ describe("mode-aware columns and labels", () => {
       "Random battles in a three-player division",
     ]);
     expect(sheetSplits("coop")[0]?.title).toBe("All co-op battles");
+  });
+
+  it("offers only the splits a mode keeps", () => {
+    expect(sheetSplits("operations").map((split) => split.name)).toEqual(["All", "Solo"]);
+    expect(sheetSplits("clan").map((split) => split.title)).toEqual(["All clan battles"]);
+    expect(hasSoloSplit("random")).toBe(true);
+    expect(hasSoloSplit("operations")).toBe(true);
+    expect(hasSoloSplit("clan")).toBe(false);
+  });
+
+  it("explains only the splits the sheet shows", () => {
+    expect(splitNote("ranked")).toContain("Div 2 and Div 3");
+    expect(splitNote("operations")).toBe("Solo leaves out battles played in a division.");
+    expect(splitNote("clan")).toBeNull();
   });
 });

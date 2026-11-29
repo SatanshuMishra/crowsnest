@@ -16,7 +16,15 @@
     type StatKind,
   } from "../../lib/format";
   import { playerLinks } from "../../lib/links";
-  import { awaitsShipStats, lineValue, sheetSplits, type Split, type StatScope } from "../../lib/team";
+  import {
+    absentKinds,
+    awaitsShipStats,
+    lineValue,
+    sheetSplits,
+    splitNote,
+    type Split,
+    type StatScope,
+  } from "../../lib/team";
   import { statTier, tiersApply } from "../../lib/tiers";
   import type { ExpectedStats, Player, Region, Relation, Settings, StatLine, StatSource } from "../../lib/types";
 
@@ -87,7 +95,9 @@
 
   const rated = $derived(tiersApply(source));
   const splits = $derived(sheetSplits(source.mode));
-  const rows = $derived(rated ? ALL_ROWS : ALL_ROWS.filter((row) => row.kind !== "personalRating"));
+  const absent = $derived(absentKinds(source));
+  const rows = $derived(ALL_ROWS.filter((row) => !absent.has(row.kind)));
+  const note = $derived(splitNote(source.mode));
   const reason = $derived(fallbackReason(source, playing));
   const tag = $derived(sourceTag(source));
   const battlesName = $derived(statModeBattles(source.mode));
@@ -268,12 +278,14 @@
             <p class="note">{reason}</p>
           {/if}
           <p class="note">
-            Solo leaves out battles played in a division. Div 2 and Div 3 count only battles in a division of two or three
-            players.
+            {#if note}{note}{/if}
             {#if rated}
               Personal rating uses expected values from wows-numbers.com.
             {:else}
               Values are not rated, because tiers and personal rating measure battles against other players.
+            {/if}
+            {#if absent.has("damage")}
+              Wargaming keeps no damage or frags for {battlesName}.
             {/if}
           </p>
         {:else if stats.kind === "pending"}

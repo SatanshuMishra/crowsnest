@@ -1,5 +1,6 @@
 import { statModeBattles, type StatKind } from "./format";
-import type { Density, Player, PlayerStats, StatLine, StatMode, TeamAverage } from "./types";
+import { tiersApply } from "./tiers";
+import type { Density, Player, PlayerStats, StatLine, StatMode, StatSource, TeamAverage } from "./types";
 
 export const WEIGHT_CAP = 40;
 
@@ -80,13 +81,24 @@ export interface ColumnGroups {
 export function statColumns(
   density: Density,
   tableWidth = Number.POSITIVE_INFINITY,
-  rated = true,
+  absent: ReadonlySet<StatKind> = NOTHING_HIDDEN,
 ): ColumnGroups {
   const hidden = hiddenKinds(density, tableWidth);
-  const ship = SHIP_COLUMNS.filter(
-    (column) => !hidden.has(column.kind) && (rated || column.kind !== "personalRating"),
-  );
+  const ship = SHIP_COLUMNS.filter((column) => !hidden.has(column.kind) && !absent.has(column.kind));
   return { ship, account: [...ACCOUNT_COLUMNS] };
+}
+
+const UNRECORDED: Record<StatMode, readonly StatKind[]> = {
+  random: [],
+  ranked: [],
+  clan: [],
+  coop: [],
+  operations: ["damage", "frags"],
+};
+
+export function absentKinds(source: StatSource): ReadonlySet<StatKind> {
+  const unrated: readonly StatKind[] = tiersApply(source) ? [] : ["personalRating"];
+  return new Set<StatKind>([...unrated, ...UNRECORDED[source.mode]]);
 }
 
 export function labelSuffix(tag: string | null, solo: boolean): string {
@@ -106,14 +118,37 @@ function sentenceCase(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+const EVERY_SPLIT: readonly Split[] = ["all", "solo", "div2", "div3"];
+
+const MODE_SPLITS: Record<StatMode, readonly Split[]> = {
+  random: EVERY_SPLIT,
+  ranked: EVERY_SPLIT,
+  coop: EVERY_SPLIT,
+  operations: ["all", "solo"],
+  clan: ["all"],
+};
+
+export function hasSoloSplit(mode: StatMode): boolean {
+  return MODE_SPLITS[mode].includes("solo");
+}
+
 export function sheetSplits(mode: StatMode): SheetSplit[] {
   const battles = statModeBattles(mode);
-  return [
+  const every: SheetSplit[] = [
     { id: "all", name: "All", title: `All ${battles}`, spoken: "all battles" },
     { id: "solo", name: "Solo", title: `${sentenceCase(battles)} played without a division`, spoken: "solo" },
     { id: "div2", name: "Div 2", title: `${sentenceCase(battles)} in a two-player division`, spoken: "two-player division" },
     { id: "div3", name: "Div 3", title: `${sentenceCase(battles)} in a three-player division`, spoken: "three-player division" },
   ];
+  return every.filter((split) => MODE_SPLITS[mode].includes(split.id));
+}
+
+export function splitNote(mode: StatMode): string | null {
+  const splits = MODE_SPLITS[mode];
+  if (splits.includes("div2")) {
+    return "Solo leaves out battles played in a division. Div 2 and Div 3 count only battles in a division of two or three players.";
+  }
+  return splits.includes("solo") ? "Solo leaves out battles played in a division." : null;
 }
 
 const BUILT_FROM_SHIP_STATS: ReadonlySet<StatKind> = new Set<StatKind>(["personalRating"]);

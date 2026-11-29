@@ -84,7 +84,7 @@ export function isTiered(kind: StatKind): boolean {
 }
 
 export function tiersApply(source: StatSource): boolean {
-  return source.mode === "random" || source.mode === "ranked";
+  return source.mode === "random" || source.mode === "ranked" || source.mode === "clan";
 }
 
 export function statTier(kind: StatKind, value: number | null | undefined, expected: ExpectedStats | null): Tier | null {

@@ -1594,7 +1594,7 @@ mod tests {
             account_id: 6,
             hidden: true,
             created_at: None,
-            blocks: StatBlocks::new(),
+            blocks: with_block(pvp_only(battles(50, 20)), "pve", battles(40, 30)),
         };
         let roster = Roster {
             accounts: base.accounts.into_iter().chain([(6, hidden)]).collect(),

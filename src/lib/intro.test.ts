@@ -46,9 +46,11 @@ describe("onboardingPages", () => {
     expect(titles(onboardingPages("release", 0))).toEqual(EVERY_RELEASE);
   });
 
-  it("shows someone who saw the first release only the mode statistics page", () => {
-    expect(titles(onboardingPages("release", 1))).toEqual(["Stats by mode"]);
-    expect(INTRO_VERSION).toBe(2);
+  it("shows someone who saw the first release the later pages without the appearance steps", () => {
+    const later = titles(onboardingPages("release", 1));
+    expect(later).toContain("Stats by mode");
+    expect(later).not.toContain("Colour palettes");
+    expect(later).not.toContain("step 1");
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {

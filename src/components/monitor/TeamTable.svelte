@@ -161,7 +161,7 @@
   }
 
   .qualifier::before {
-    content: "·" / "";
+    content: "·" / ", ";
     margin-right: var(--space-1);
   }
 

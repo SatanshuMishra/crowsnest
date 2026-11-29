@@ -2,18 +2,20 @@
   import StatCell from "./StatCell.svelte";
   import { divisionLetter, romanNumeral, shipClassBadge } from "../../lib/format";
   import { columnValue, playerLines, type ColumnGroups } from "../../lib/team";
-  import { highlightTier, statTier, tierColor } from "../../lib/tiers";
+  import { highlightTier, isTiered, statTier, tierColor } from "../../lib/tiers";
   import type { Player, Settings } from "../../lib/types";
 
   interface Props {
     player: Player;
     columns: ColumnGroups;
     settings: Settings;
+    rated?: boolean;
+    suffix?: string;
     describedBy: string;
     onopen: (player: Player, row: HTMLTableRowElement) => void;
   }
 
-  let { player, columns, settings, describedBy, onopen }: Props = $props();
+  let { player, columns, settings, rated = true, suffix = "", describedBy, onopen }: Props = $props();
 
   let row = $state<HTMLTableRowElement>();
 
@@ -21,12 +23,11 @@
   const lines = $derived(playerLines(player.stats, settings.soloStats));
   const statCount = $derived(columns.ship.length + columns.account.length);
   const allColumns = $derived([...columns.ship, ...columns.account]);
-  const suffix = $derived(settings.soloStats ? ", solo" : "");
   const isMe = $derived(player.relation === "me");
   const division = $derived(player.division === null ? null : divisionLetter(player.division));
   const badge = $derived(player.ship ? shipClassBadge(player.ship.class) : null);
   const highlight = $derived(
-    settings.highlight !== "none" && lines ? highlightTier(settings.highlightStat, lines, player.expected) : null,
+    rated && settings.highlight !== "none" && lines ? highlightTier(settings.highlightStat, lines, player.expected) : null,
   );
 
   function open() {
@@ -106,7 +107,8 @@
           kind={column.kind}
           label={column.name + suffix}
           {value}
-          tier={statTier(column.kind, value, player.expected)}
+          tier={rated ? statTier(column.kind, value, player.expected) : null}
+          rated={rated && isTiered(column.kind)}
           colored={settings.coloredValues}
         />
       {/each}
@@ -127,7 +129,8 @@
         kind={column.kind}
         label={column.name + suffix}
         {value}
-        tier={statTier(column.kind, value, null)}
+        tier={rated ? statTier(column.kind, value, null) : null}
+        rated={rated && isTiered(column.kind)}
         colored={settings.coloredValues}
       />
     {/each}

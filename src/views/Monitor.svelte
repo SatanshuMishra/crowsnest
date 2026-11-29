@@ -3,6 +3,7 @@
   import PlayerDetail from "../components/monitor/PlayerDetail.svelte";
   import StatusView from "../components/monitor/StatusView.svelte";
   import TeamTable from "../components/monitor/TeamTable.svelte";
+  import { matchType, RANDOM_SOURCE } from "../lib/format";
   import { app } from "../lib/state.svelte";
   import type { Player } from "../lib/types";
 
@@ -24,6 +25,8 @@
       (snapshot?.phase === "waiting" || snapshot?.phase === "loading" || snapshot?.phase === "inBattle"),
   );
   const region = $derived(battle?.region ?? snapshot?.install?.region ?? null);
+  const source = $derived(battle?.statSource ?? RANDOM_SOURCE);
+  const playing = $derived(battle ? matchType(battle.arena.gameType, battle.arena.matchGroup) : undefined);
   const selectedPlayer = $derived.by(() => {
     if (!selection || !battle || !battleShown) {
       return null;
@@ -59,6 +62,8 @@
               title="Allies"
               players={battle.allies.players}
               {settings}
+              {source}
+              {playing}
               onopen={(player, row) => openPlayer("allies", player, row)}
             />
             <TeamTable
@@ -66,13 +71,15 @@
               title="Enemies"
               players={battle.enemies.players}
               {settings}
+              {source}
+              {playing}
               onopen={(player, row) => openPlayer("enemies", player, row)}
             />
           </div>
         {/key}
       {/if}
     </main>
-    <PlayerDetail player={selectedPlayer} {region} {settings} onclose={closePlayer} />
+    <PlayerDetail player={selectedPlayer} {region} {settings} {source} {playing} onclose={closePlayer} />
   </div>
 {/if}
 

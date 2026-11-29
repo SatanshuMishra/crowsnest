@@ -1,5 +1,5 @@
-import type { StatKind } from "./format";
-import type { Density, Player, PlayerStats, StatLine, TeamAverage } from "./types";
+import { statModeBattles, type StatKind } from "./format";
+import type { Density, Player, PlayerStats, StatLine, StatMode, TeamAverage } from "./types";
 
 export const WEIGHT_CAP = 40;
 
@@ -77,10 +77,43 @@ export interface ColumnGroups {
   account: StatColumn[];
 }
 
-export function statColumns(density: Density, tableWidth = Number.POSITIVE_INFINITY): ColumnGroups {
+export function statColumns(
+  density: Density,
+  tableWidth = Number.POSITIVE_INFINITY,
+  rated = true,
+): ColumnGroups {
   const hidden = hiddenKinds(density, tableWidth);
-  const ship = SHIP_COLUMNS.filter((column) => !hidden.has(column.kind));
+  const ship = SHIP_COLUMNS.filter(
+    (column) => !hidden.has(column.kind) && (rated || column.kind !== "personalRating"),
+  );
   return { ship, account: [...ACCOUNT_COLUMNS] };
+}
+
+export function labelSuffix(tag: string | null, solo: boolean): string {
+  return `${tag ? `, ${tag}` : ""}${solo ? ", solo" : ""}`;
+}
+
+export type Split = "all" | "solo" | "div2" | "div3";
+
+export interface SheetSplit {
+  id: Split;
+  name: string;
+  title: string;
+  spoken: string;
+}
+
+function sentenceCase(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export function sheetSplits(mode: StatMode): SheetSplit[] {
+  const battles = statModeBattles(mode);
+  return [
+    { id: "all", name: "All", title: `All ${battles}`, spoken: "all battles" },
+    { id: "solo", name: "Solo", title: `${sentenceCase(battles)} played without a division`, spoken: "solo" },
+    { id: "div2", name: "Div 2", title: `${sentenceCase(battles)} in a two-player division`, spoken: "two-player division" },
+    { id: "div3", name: "Div 3", title: `${sentenceCase(battles)} in a three-player division`, spoken: "three-player division" },
+  ];
 }
 
 const BUILT_FROM_SHIP_STATS: ReadonlySet<StatKind> = new Set<StatKind>(["personalRating"]);

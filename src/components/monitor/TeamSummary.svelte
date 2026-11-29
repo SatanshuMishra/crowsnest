@@ -9,9 +9,11 @@
     titleId: string;
     players: Player[];
     settings: Settings;
+    rated?: boolean;
+    suffix?: string;
   }
 
-  let { title, titleId, players, settings }: Props = $props();
+  let { title, titleId, players, settings, rated = true, suffix = "" }: Props = $props();
 
   interface Figure {
     id: string;
@@ -24,9 +26,8 @@
 
   const summary = $derived(summarizeTeam(players, settings.teamAverage, settings.soloStats));
   const method = $derived(averageName(settings.teamAverage));
-  const suffix = $derived(settings.soloStats ? ", solo" : "");
 
-  const figures = $derived<Figure[]>([
+  const allFigures = $derived<Figure[]>([
     {
       id: "rating",
       short: "PR",
@@ -60,6 +61,13 @@
       rated: false,
     },
   ]);
+  const figures = $derived(
+    rated
+      ? allFigures
+      : allFigures
+          .filter((figure) => figure.id !== "rating")
+          .map((figure) => ({ ...figure, tier: null, rated: false })),
+  );
 
   function describe(figure: Figure): string {
     const value = figure.rated && figure.tier ? `${figure.text}, ${tierName(figure.tier)}` : figure.text;

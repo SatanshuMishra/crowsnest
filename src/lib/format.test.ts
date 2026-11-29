@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   clientVersionLabel,
   divisionLetter,
+  fallbackReason,
+  RANDOM_SOURCE,
+  sourceTag,
+  statModeBattles,
+  statModeName,
   MISSING,
   THIN_SPACE,
   displayedValue,
@@ -173,5 +178,29 @@ describe("clientVersionLabel", () => {
 describe("divisionLetter", () => {
   it("letters a team's divisions in order from A", () => {
     expect([1, 2, 3, 6].map(divisionLetter)).toEqual(["A", "B", "C", "F"]);
+  });
+});
+
+describe("statistics source", () => {
+  it("names each mode for headers and sentences", () => {
+    expect(statModeName("coop")).toBe("Co-op");
+    expect(statModeBattles("ranked")).toBe("ranked battles");
+    expect(statModeBattles("operations")).toBe("operations");
+  });
+
+  it("tags every source except Random statistics in a Random battle", () => {
+    expect(sourceTag(RANDOM_SOURCE)).toBeNull();
+    expect(sourceTag({ mode: "random", fallback: true })).toBe("Random");
+    expect(sourceTag({ mode: "coop", fallback: false })).toBe("Co-op");
+  });
+
+  it("explains a fallback in terms of the match being played", () => {
+    expect(fallbackReason({ mode: "coop", fallback: false }, "Co-op battle")).toBeNull();
+    expect(fallbackReason({ mode: "random", fallback: true }, "Clan battle")).toBe(
+      "Wargaming has no Clan battle statistics for these players, so these are their Random battle statistics.",
+    );
+    expect(fallbackReason({ mode: "random", fallback: true }, MISSING)).toBe(
+      "Wargaming has no statistics for this mode for these players, so these are their Random battle statistics.",
+    );
   });
 });

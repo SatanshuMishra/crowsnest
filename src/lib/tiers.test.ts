@@ -15,6 +15,7 @@ import {
   tierName,
   tierToken,
   winRateTier,
+  tiersApply,
 } from "./tiers";
 
 const expected = { damage: 40000, frags: 1, winRate: 50 };
@@ -221,5 +222,15 @@ describe("tier presentation", () => {
     ]);
     expect(tierColor("good")).toBe("var(--tier-good)");
     expect(tierName(null)).toBe(NO_TIER_NAME);
+  });
+});
+
+describe("tiersApply", () => {
+  it("rates player-versus-player statistics only", () => {
+    expect(tiersApply({ mode: "random", fallback: false })).toBe(true);
+    expect(tiersApply({ mode: "random", fallback: true })).toBe(true);
+    expect(tiersApply({ mode: "ranked", fallback: false })).toBe(true);
+    expect(tiersApply({ mode: "coop", fallback: false })).toBe(false);
+    expect(tiersApply({ mode: "operations", fallback: false })).toBe(false);
   });
 });

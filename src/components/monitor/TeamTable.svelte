@@ -1,26 +1,43 @@
 <script lang="ts">
   import PlayerRow from "./PlayerRow.svelte";
   import TeamSummary from "./TeamSummary.svelte";
-  import { statColumns } from "../../lib/team";
-  import type { Player, Settings } from "../../lib/types";
+  import { fallbackReason, MISSING, RANDOM_SOURCE, sourceTag } from "../../lib/format";
+  import { labelSuffix, statColumns } from "../../lib/team";
+  import { tiersApply } from "../../lib/tiers";
+  import type { Player, Settings, StatSource } from "../../lib/types";
 
   interface Props {
     side: "allies" | "enemies";
     title: string;
     players: Player[];
     settings: Settings;
+    source?: StatSource;
+    playing?: string;
     summary?: boolean;
     marked?: string | null;
     onopen: (player: Player, row: HTMLTableRowElement) => void;
   }
 
-  let { side, title, players, settings, summary = true, marked = null, onopen }: Props = $props();
+  let {
+    side,
+    title,
+    players,
+    settings,
+    source = RANDOM_SOURCE,
+    playing = MISSING,
+    summary = true,
+    marked = null,
+    onopen,
+  }: Props = $props();
   const id = $props.id();
 
   let tableWidth = $state(0);
-  const columns = $derived(statColumns(settings.density, tableWidth || Number.POSITIVE_INFINITY));
+  const rated = $derived(tiersApply(source));
+  const tag = $derived(sourceTag(source));
+  const reason = $derived(fallbackReason(source, playing));
+  const columns = $derived(statColumns(settings.density, tableWidth || Number.POSITIVE_INFINITY, rated));
   const allColumns = $derived([...columns.ship, ...columns.account]);
-  const suffix = $derived(settings.soloStats ? ", solo" : "");
+  const suffix = $derived(labelSuffix(tag, settings.soloStats));
 </script>
 
 <section
@@ -29,9 +46,12 @@
   aria-label={summary ? undefined : title}
 >
   {#if summary}
-    <TeamSummary {title} titleId="{id}-title" {players} {settings} />
+    <TeamSummary {title} titleId="{id}-title" {players} {settings} {rated} {suffix} />
   {/if}
   <p id="{id}-hint" class="visually-hidden">Press Enter to open this player's details.</p>
+  {#if reason}
+    <p class="visually-hidden">{reason}</p>
+  {/if}
   <div class="scroll" bind:clientWidth={tableWidth}>
     <table>
       <caption class="visually-hidden">{title}</caption>
@@ -42,11 +62,11 @@
         <tr class="groups">
           <th scope="col" rowspan="2" class="text-head player-head">Player</th>
           <th scope="col" rowspan="2" class="text-head">Ship</th>
-          <th scope="colgroup" colspan={columns.ship.length} class="group">
-            This ship{#if settings.soloStats}<span class="solo">Solo</span>{/if}
+          <th scope="colgroup" colspan={columns.ship.length} class="group" title={reason ?? undefined}>
+            This ship{#if tag}<span class="qualifier">{tag}</span>{/if}{#if settings.soloStats}<span class="qualifier">Solo</span>{/if}
           </th>
-          <th scope="colgroup" colspan={columns.account.length} class="group">
-            Account{#if settings.soloStats}<span class="solo">Solo</span>{/if}
+          <th scope="colgroup" colspan={columns.account.length} class="group" title={reason ?? undefined}>
+            Account{#if tag}<span class="qualifier">{tag}</span>{/if}{#if settings.soloStats}<span class="qualifier">Solo</span>{/if}
           </th>
         </tr>
         <tr>
@@ -60,7 +80,7 @@
       </thead>
       <tbody>
         {#each players as player, index (index)}
-          <PlayerRow {player} {columns} {settings} describedBy="{id}-hint" {onopen} />
+          <PlayerRow {player} {columns} {settings} {rated} {suffix} describedBy="{id}-hint" {onopen} />
         {:else}
           <tr>
             <td class="empty" colspan={2 + allColumns.length}>No players on this team.</td>
@@ -135,12 +155,12 @@
     box-shadow: inset 0 -2px 0 var(--text);
   }
 
-  .solo {
+  .qualifier {
     margin-left: var(--space-1);
     color: var(--text-faint);
   }
 
-  .solo::before {
+  .qualifier::before {
     content: "·" / "";
     margin-right: var(--space-1);
   }

@@ -1,5 +1,5 @@
 import { displayedValue, type StatKind } from "./format";
-import type { ExpectedStats, HighlightStat, StatLine } from "./types";
+import type { ExpectedStats, HighlightStat, StatLine, StatSource } from "./types";
 
 export const TIERS = [
   "bad",
@@ -81,6 +81,10 @@ const TIERED_KINDS: ReadonlySet<StatKind> = new Set<StatKind>(["winRate", "perso
 
 export function isTiered(kind: StatKind): boolean {
   return TIERED_KINDS.has(kind);
+}
+
+export function tiersApply(source: StatSource): boolean {
+  return source.mode === "random" || source.mode === "ranked";
 }
 
 export function statTier(kind: StatKind, value: number | null | undefined, expected: ExpectedStats | null): Tier | null {

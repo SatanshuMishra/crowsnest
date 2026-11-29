@@ -7,6 +7,8 @@ import {
   awaitsShipStats,
   columnValue,
   coverageLabel,
+  labelSuffix,
+  sheetSplits,
   median,
   playerLines,
   statColumns,
@@ -232,5 +234,30 @@ describe("statColumns by table width", () => {
       "accountBattles",
       "accountWinRate",
     ]);
+  });
+});
+
+describe("mode-aware columns and labels", () => {
+  it("drops the personal rating column when statistics are not rated", () => {
+    const rated = statColumns("comfortable").ship.map((column) => column.kind);
+    const unrated = statColumns("comfortable", Number.POSITIVE_INFINITY, false).ship.map((column) => column.kind);
+    expect(rated).toContain("personalRating");
+    expect(unrated).not.toContain("personalRating");
+    expect(unrated).toHaveLength(rated.length - 1);
+  });
+
+  it("adds the mode and the solo split to spoken column names", () => {
+    expect(labelSuffix(null, false)).toBe("");
+    expect(labelSuffix("Co-op", true)).toBe(", Co-op, solo");
+  });
+
+  it("titles the sheet splits after the mode", () => {
+    expect(sheetSplits("random").map((split) => split.title)).toEqual([
+      "All random battles",
+      "Random battles played without a division",
+      "Random battles in a two-player division",
+      "Random battles in a three-player division",
+    ]);
+    expect(sheetSplits("coop")[0]?.title).toBe("All co-op battles");
   });
 });

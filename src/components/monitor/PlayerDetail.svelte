@@ -4,20 +4,39 @@
   import Icon from "../ui/Icon.svelte";
   import IconButton from "../ui/IconButton.svelte";
   import StatCell from "./StatCell.svelte";
-  import { formatWinRate, romanNumeral, shipClassBadge, type StatKind } from "../../lib/format";
+  import {
+    fallbackReason,
+    formatWinRate,
+    MISSING,
+    RANDOM_SOURCE,
+    romanNumeral,
+    shipClassBadge,
+    sourceTag,
+    statModeBattles,
+    type StatKind,
+  } from "../../lib/format";
   import { playerLinks } from "../../lib/links";
-  import { awaitsShipStats, lineValue, type StatScope } from "../../lib/team";
-  import { statTier } from "../../lib/tiers";
-  import type { ExpectedStats, Player, Region, Relation, Settings, StatLine } from "../../lib/types";
+  import { awaitsShipStats, lineValue, sheetSplits, type Split, type StatScope } from "../../lib/team";
+  import { statTier, tiersApply } from "../../lib/tiers";
+  import type { ExpectedStats, Player, Region, Relation, Settings, StatLine, StatSource } from "../../lib/types";
 
   interface Props {
     player: Player | null;
     region: Region | null;
     settings: Settings;
+    source?: StatSource;
+    playing?: string;
     onclose: () => void;
   }
 
-  let { player: requested, region, settings, onclose }: Props = $props();
+  let {
+    player: requested,
+    region,
+    settings,
+    source = RANDOM_SOURCE,
+    playing = MISSING,
+    onclose,
+  }: Props = $props();
   const id = $props.id();
 
   let player = $state.raw<Player | null>(null);
@@ -30,8 +49,6 @@
 
   let dialog = $state<HTMLDialogElement>();
   let linkError = $state<string | null>(null);
-
-  type Split = "all" | "solo" | "div2" | "div3";
 
   interface LineColumn {
     id: string;
@@ -50,14 +67,7 @@
     columns: LineColumn[];
   }
 
-  const SPLITS: ReadonlyArray<{ id: Split; name: string; title: string; spoken: string }> = [
-    { id: "all", name: "All", title: "All random battles", spoken: "all battles" },
-    { id: "solo", name: "Solo", title: "Random battles played without a division", spoken: "solo" },
-    { id: "div2", name: "Div 2", title: "Random battles in a two-player division", spoken: "two-player division" },
-    { id: "div3", name: "Div 3", title: "Random battles in a three-player division", spoken: "three-player division" },
-  ];
-
-  const ROWS: ReadonlyArray<{ kind: StatKind; name: string }> = [
+  const ALL_ROWS: ReadonlyArray<{ kind: StatKind; name: string }> = [
     { kind: "battles", name: "Battles" },
     { kind: "winRate", name: "Win rate" },
     { kind: "personalRating", name: "Personal rating" },
@@ -75,6 +85,12 @@
   const ACCOUNT_RATED: ReadonlySet<StatKind> = new Set<StatKind>(["winRate", "personalRating"]);
   const RATIO_RATED: ReadonlySet<StatKind> = new Set<StatKind>(["damage", "frags"]);
 
+  const rated = $derived(tiersApply(source));
+  const splits = $derived(sheetSplits(source.mode));
+  const rows = $derived(rated ? ALL_ROWS : ALL_ROWS.filter((row) => row.kind !== "personalRating"));
+  const reason = $derived(fallbackReason(source, playing));
+  const tag = $derived(sourceTag(source));
+  const battlesName = $derived(statModeBattles(source.mode));
   const stats = $derived(player?.stats ?? null);
   const badge = $derived(player?.ship ? shipClassBadge(player.ship.class) : null);
   const links = $derived(player ? playerLinks(region, player.stats, player.name) : []);
@@ -110,7 +126,7 @@
     lines: Record<Split, StatLine | null>,
     expected: ExpectedStats | null,
   ): LineColumn[] {
-    return SPLITS.map((split) => ({
+    return splits.map((split) => ({
       id: `${group}-${split.id}`,
       name: split.name,
       title: split.title,
@@ -159,8 +175,8 @@
     }
   }
 
-  function rated(column: LineColumn, kind: StatKind): boolean {
-    return ACCOUNT_RATED.has(kind) || (column.expected !== null && RATIO_RATED.has(kind));
+  function isRated(column: LineColumn, kind: StatKind): boolean {
+    return rated && (ACCOUNT_RATED.has(kind) || (column.expected !== null && RATIO_RATED.has(kind)));
   }
 
   function loading(column: LineColumn, kind: StatKind | null): boolean {
@@ -196,7 +212,9 @@
         {#if stats.kind === "loaded"}
           {#each groups as group (group.id)}
             <table class="lines">
-              <caption>{group.name}</caption>
+              <caption>
+                {group.name}{#if tag}<span class="qualifier">{tag}</span>{/if}
+              </caption>
               <thead>
                 <tr>
                   <td></td>
@@ -206,7 +224,7 @@
                 </tr>
               </thead>
               <tbody>
-                {#each ROWS as row (row.kind)}
+                {#each rows as row (row.kind)}
                   <tr>
                     <th scope="row">{row.name}</th>
                     {#each group.columns as column (column.id)}
@@ -215,8 +233,8 @@
                         kind={row.kind}
                         label="{row.name}, {group.name.toLowerCase()}, {column.spoken}"
                         {value}
-                        tier={statTier(row.kind, value, column.expected)}
-                        rated={rated(column, row.kind)}
+                        tier={rated ? statTier(row.kind, value, column.expected) : null}
+                        rated={isRated(column, row.kind)}
                         colored={settings.coloredValues}
                         pending={loading(column, row.kind)}
                       />
@@ -244,11 +262,19 @@
           {#if stats.shipState === "unavailable"}
             <p class="note">Wargaming did not return ship statistics for this player. Press Refresh to try again.</p>
           {:else if stats.shipState === "ready" && stats.ship === null}
-            <p class="note">This player has no random battles in this ship yet.</p>
+            <p class="note">This player has no {battlesName} in this ship yet.</p>
+          {/if}
+          {#if reason}
+            <p class="note">{reason}</p>
           {/if}
           <p class="note">
             Solo leaves out battles played in a division. Div 2 and Div 3 count only battles in a division of two or three
-            players. Personal rating uses expected values from wows-numbers.com.
+            players.
+            {#if rated}
+              Personal rating uses expected values from wows-numbers.com.
+            {:else}
+              Values are not rated, because tiers and personal rating measure battles against other players.
+            {/if}
           </p>
         {:else if stats.kind === "pending"}
           <p class="state" aria-busy="true">Loading statistics from Wargaming.</p>
@@ -414,6 +440,16 @@
 
   .lines th:first-child {
     padding-left: 0;
+  }
+
+  .qualifier {
+    margin-left: var(--space-1);
+    color: var(--text-faint);
+  }
+
+  .qualifier::before {
+    content: "·" / "";
+    margin-right: var(--space-1);
   }
 
   .lines thead th {

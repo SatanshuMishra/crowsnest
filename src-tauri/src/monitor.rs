@@ -13,8 +13,10 @@ use crate::arena::watch::{ArenaEvent, ArenaWatcher};
 use crate::game::{config, install};
 use crate::model::{
     ArenaInfo, ArenaVehicle, Battle, GameInstall, InstallSource, Notice, NoticeLevel, Phase,
-    Player, PlayerStats, Region, ShipStatsState, Snapshot, StatLine, Team, Totals,
+    Player, PlayerStats, Region, ShipStatsState, Snapshot, StatLine, StatMode, StatSource, Team,
+    Totals,
 };
+use crate::modes;
 use crate::rating::expected::ExpectedValues;
 use crate::rating::pr;
 use crate::settings::Settings;
@@ -319,6 +321,7 @@ impl Monitor {
         let placeholder = assemble_battle(
             &arena,
             Some(region),
+            modes::tentative_source(modes::planned_mode(&arena.match_group)),
             &ShipCatalog::default(),
             None,
             |vehicle| {
@@ -464,6 +467,7 @@ impl Monitor {
     ) {
         let started = Instant::now();
         let region = client.region();
+        let planned = modes::planned_mode(&arena.match_group);
         let ship_ids: Vec<u64> = arena
             .vehicles
             .iter()
@@ -477,10 +481,17 @@ impl Monitor {
 
         let battle_with =
             |roster: &Roster, ships: &ShipResults, expected: Option<&ExpectedValues>| {
+                let source = roster.source(planned);
+                let expected = rated_against(source, expected);
                 with_clans(
-                    assemble_battle(&arena, Some(region), &catalog, expected, |vehicle| {
-                        roster.stats_for(vehicle, ships, expected)
-                    }),
+                    assemble_battle(
+                        &arena,
+                        Some(region),
+                        source,
+                        &catalog,
+                        expected,
+                        |vehicle| roster.stats_for(vehicle, ships, expected, source.mode),
+                    ),
                     roster,
                 )
             };
@@ -493,7 +504,7 @@ impl Monitor {
 
         let roster_then_accounts = async {
             let roster = self
-                .fetch_roster_patiently(generation, &client, &arena)
+                .fetch_roster_patiently(generation, &client, &arena, planned)
                 .await;
             if let Ok(roster) = &roster {
                 let accounts_only = (reveal == Reveal::AsTheyArrive)
@@ -521,15 +532,22 @@ impl Monitor {
                     started.elapsed().as_secs_f64()
                 );
                 let reason = error.to_string();
-                let failed = assemble_battle(&arena, Some(region), &catalog, None, |vehicle| {
-                    if vehicle.is_bot() {
-                        PlayerStats::Bot
-                    } else {
-                        PlayerStats::Failed {
-                            reason: reason.clone(),
+                let failed = assemble_battle(
+                    &arena,
+                    Some(region),
+                    modes::tentative_source(planned),
+                    &catalog,
+                    None,
+                    |vehicle| {
+                        if vehicle.is_bot() {
+                            PlayerStats::Bot
+                        } else {
+                            PlayerStats::Failed {
+                                reason: reason.clone(),
+                            }
                         }
-                    }
-                });
+                    },
+                );
                 let message = roster_failure_message(&error, own_application_id);
                 let phase = self.settled_phase();
                 self.update_current(generation, |snapshot| Snapshot {
@@ -542,7 +560,8 @@ impl Monitor {
             }
         };
 
-        let ships = fetch_ship_records(&client, &roster, |partial| {
+        let ship_blocks = modes::splits(roster.source(planned).mode).blocks();
+        let ships = fetch_ship_records(&client, &roster, &ship_blocks, |partial| {
             if reveal == Reveal::AsTheyArrive {
                 show(battle_with(&roster, partial, expected.as_ref()));
             }
@@ -575,6 +594,7 @@ impl Monitor {
         generation: u64,
         client: &WgClient,
         arena: &ArenaInfo,
+        planned: Option<StatMode>,
     ) -> Result<Roster, WgError> {
         retry_while(
             &ROSTER_RETRY_DELAYS,
@@ -589,7 +609,7 @@ impl Monitor {
                     ..snapshot
                 });
             },
-            || fetch_roster(client, arena),
+            || fetch_roster(client, arena, planned),
         )
         .await
     }
@@ -804,11 +824,22 @@ impl Roster {
             .and_then(|id| self.accounts.get(id))
     }
 
+    fn source(&self, planned: Option<StatMode>) -> StatSource {
+        modes::settled_source(
+            planned,
+            self.accounts
+                .values()
+                .filter(|account| account.shares_statistics())
+                .map(|account| &account.blocks),
+        )
+    }
+
     fn stats_for(
         &self,
         vehicle: &ArenaVehicle,
         ships: &ShipResults,
         expected: Option<&ExpectedValues>,
+        mode: StatMode,
     ) -> PlayerStats {
         if vehicle.is_bot() {
             return PlayerStats::Bot;
@@ -816,58 +847,65 @@ impl Roster {
         let Some(account) = self.account_for(vehicle) else {
             return PlayerStats::NotFound;
         };
-        let Some(pvp) = account.pvp.filter(|_| !account.hidden) else {
+        if !account.shares_statistics() {
             return PlayerStats::Hidden {
                 account_id: account.account_id,
             };
-        };
+        }
+        let splits = modes::splits(mode);
         let records = ships.records.get(&account.account_id);
         let ship_state = ships.state_of(account.account_id);
-        let rating_over = |pick: fn(&ShipRecord) -> Option<Totals>| {
+        let rating_over = |names: &[&str]| {
             expected.zip(records).and_then(|(expected, records)| {
                 let per_ship: Vec<(u64, Totals)> = records
                     .iter()
-                    .filter_map(|record| pick(record).map(|totals| (record.ship_id, totals)))
+                    .filter_map(|record| {
+                        modes::line(&record.blocks, names).map(|totals| (record.ship_id, totals))
+                    })
                     .collect();
                 pr::personal_rating(&per_ship, expected)
             })
         };
-        let account_line = |totals: Option<Totals>, pick: fn(&ShipRecord) -> Option<Totals>| {
-            totals.map(|totals| StatLine::from_totals(totals, rating_over(pick)))
+        let account_line = |names: &[&str]| {
+            modes::line(&account.blocks, names)
+                .map(|totals| StatLine::from_totals(totals, rating_over(names)))
         };
         let ship_record = records.and_then(|records| {
             records
                 .iter()
                 .find(|record| record.ship_id == vehicle.ship_id)
         });
-        let ship_line = |totals: Totals| {
-            let rating =
-                expected.and_then(|expected| pr::ship_rating(vehicle.ship_id, totals, expected));
-            StatLine::from_totals(totals, rating)
+        let ship_line = |names: &[&str]| {
+            ship_record
+                .and_then(|record| modes::line(&record.blocks, names))
+                .map(|totals| {
+                    let rating = expected
+                        .and_then(|expected| pr::ship_rating(vehicle.ship_id, totals, expected));
+                    StatLine::from_totals(totals, rating)
+                })
         };
         PlayerStats::Loaded {
             account_id: account.account_id,
-            overall: StatLine::from_totals(pvp, rating_over(|record| Some(record.pvp))),
-            overall_solo: account_line(account.pvp_solo, |record| record.pvp_solo),
-            overall_div2: account_line(account.pvp_div2, |record| record.pvp_div2),
-            overall_div3: account_line(account.pvp_div3, |record| record.pvp_div3),
-            ship: ship_record.map(|record| ship_line(record.pvp)),
-            ship_solo: ship_record
-                .and_then(|record| record.pvp_solo)
-                .map(ship_line),
-            ship_div2: ship_record
-                .and_then(|record| record.pvp_div2)
-                .map(ship_line),
-            ship_div3: ship_record
-                .and_then(|record| record.pvp_div3)
-                .map(ship_line),
+            overall: account_line(splits.all)
+                .unwrap_or_else(|| StatLine::from_totals(Totals::default(), None)),
+            overall_solo: account_line(splits.solo),
+            overall_div2: account_line(splits.div2),
+            overall_div3: account_line(splits.div3),
+            ship: ship_line(splits.all),
+            ship_solo: ship_line(splits.solo),
+            ship_div2: ship_line(splits.div2),
+            ship_div3: ship_line(splits.div3),
             ship_state,
             created_at: account.created_at,
         }
     }
 }
 
-async fn fetch_roster(client: &WgClient, arena: &ArenaInfo) -> Result<Roster, WgError> {
+async fn fetch_roster(
+    client: &WgClient,
+    arena: &ArenaInfo,
+    planned: Option<StatMode>,
+) -> Result<Roster, WgError> {
     let names: Vec<String> = arena
         .vehicles
         .iter()
@@ -881,7 +919,8 @@ async fn fetch_roster(client: &WgClient, arena: &ArenaInfo) -> Result<Roster, Wg
         .map(|(name, id)| (name.to_lowercase(), id))
         .collect();
     let ids: Vec<u64> = ids_by_name.values().copied().collect();
-    let (accounts, clans) = futures::join!(client.accounts(&ids), client.clan_tags(&ids));
+    let blocks = modes::account_blocks(planned);
+    let (accounts, clans) = futures::join!(client.accounts(&ids, &blocks), client.clan_tags(&ids));
     let clans = clans.unwrap_or_else(|error| {
         log::warn!("clan tags unavailable: {error}");
         HashMap::new()
@@ -931,16 +970,17 @@ impl ShipResults {
 async fn fetch_ship_records(
     client: &WgClient,
     roster: &Roster,
+    blocks: &[&str],
     on_progress: impl Fn(&ShipResults),
 ) -> ShipResults {
     let visible: Vec<u64> = roster
         .accounts
         .values()
-        .filter(|account| !account.hidden && account.pvp.is_some())
+        .filter(|account| account.shares_statistics())
         .map(|account| account.account_id)
         .collect();
     stream::iter(visible)
-        .map(|account_id| async move { (account_id, client.ship_stats(account_id).await) })
+        .map(|account_id| async move { (account_id, client.ship_stats(account_id, blocks).await) })
         .buffer_unordered(SHIP_STATS_CONCURRENCY)
         .fold(ShipResults::default(), |results, (account_id, outcome)| {
             if let Err(error) = &outcome {
@@ -951,6 +991,10 @@ async fn fetch_ship_records(
             std::future::ready(next)
         })
         .await
+}
+
+fn rated_against(source: StatSource, expected: Option<&ExpectedValues>) -> Option<&ExpectedValues> {
+    expected.filter(|_| source.mode.is_player_versus_player())
 }
 
 fn ship_stats_notice(ships: &ShipResults) -> Option<Notice> {
@@ -1035,6 +1079,7 @@ fn keep_divisions(previous: Option<&Battle>, next: Battle) -> Battle {
 fn assemble_battle(
     arena: &ArenaInfo,
     region: Option<Region>,
+    stat_source: StatSource,
     catalog: &ShipCatalog,
     expected: Option<&ExpectedValues>,
     stats_for: impl Fn(&ArenaVehicle) -> PlayerStats,
@@ -1060,6 +1105,7 @@ fn assemble_battle(
         id: arena.fingerprint(),
         region,
         arena: arena.clone(),
+        stat_source,
         allies: Team::of(sorted(allies)),
         enemies: Team::of(sorted(enemies)),
     }
@@ -1106,6 +1152,7 @@ fn watch_root(replays_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::model::{Relation, Ship, ShipClass};
+    use crate::wg::client::StatBlocks;
 
     #[test]
     fn a_blocked_bundled_id_points_to_settings() {
@@ -1167,6 +1214,17 @@ mod tests {
         }
     }
 
+    fn pvp_only(totals: Totals) -> StatBlocks {
+        with_block(StatBlocks::new(), "pvp", totals)
+    }
+
+    fn with_block(blocks: StatBlocks, name: &str, totals: Totals) -> StatBlocks {
+        blocks
+            .into_iter()
+            .chain([(name.to_owned(), totals)])
+            .collect()
+    }
+
     fn empty_roster() -> Roster {
         Roster {
             ids_by_name: HashMap::new(),
@@ -1184,6 +1242,7 @@ mod tests {
                 vehicle("Foe", Relation::Enemy, 3),
             ]),
             Some(Region::Eu),
+            StatSource::RANDOM,
             &ShipCatalog::default(),
             None,
             |_| PlayerStats::Pending,
@@ -1214,6 +1273,7 @@ mod tests {
                 vehicle("cv", Relation::Ally, 4),
             ]),
             None,
+            StatSource::RANDOM,
             &catalog,
             None,
             |_| PlayerStats::Pending,
@@ -1237,13 +1297,10 @@ mod tests {
                     account_id: 7,
                     hidden: true,
                     created_at: None,
-                    pvp: Some(Totals {
+                    blocks: pvp_only(Totals {
                         battles: 10,
                         ..Totals::default()
                     }),
-                    pvp_solo: None,
-                    pvp_div2: None,
-                    pvp_div3: None,
                 },
             )]),
             clans: HashMap::new(),
@@ -1252,6 +1309,7 @@ mod tests {
             &vehicle("Shy", Relation::Enemy, 1),
             &ShipResults::default(),
             None,
+            StatMode::Random,
         );
         assert_eq!(stats, PlayerStats::Hidden { account_id: 7 });
     }
@@ -1262,6 +1320,7 @@ mod tests {
             &vehicle("Ghost", Relation::Ally, 1),
             &ShipResults::default(),
             None,
+            StatMode::Random,
         );
         assert_eq!(stats, PlayerStats::NotFound);
     }
@@ -1275,7 +1334,7 @@ mod tests {
             ship_id: 1,
         };
         assert_eq!(
-            empty_roster().stats_for(&bot, &ShipResults::default(), None),
+            empty_roster().stats_for(&bot, &ShipResults::default(), None, StatMode::Random),
             PlayerStats::Bot
         );
     }
@@ -1290,6 +1349,7 @@ mod tests {
         let battle = assemble_battle(
             &arena(vec![vehicle("Tagged", Relation::Ally, 1)]),
             None,
+            StatSource::RANDOM,
             &ShipCatalog::default(),
             None,
             |_| PlayerStats::Hidden { account_id: 9 },
@@ -1322,14 +1382,11 @@ mod tests {
                     account_id: 5,
                     hidden: false,
                     created_at: None,
-                    pvp: Some(Totals {
+                    blocks: pvp_only(Totals {
                         battles: 10,
                         wins: 6,
                         ..Totals::default()
                     }),
-                    pvp_solo: None,
-                    pvp_div2: None,
-                    pvp_div3: None,
                 },
             )]),
             clans: HashMap::new(),
@@ -1349,6 +1406,7 @@ mod tests {
             &vehicle("Seen", Relation::Ally, 1),
             &ShipResults::default(),
             None,
+            StatMode::Random,
         );
         assert_eq!(ship_state_of(stats), Some(ShipStatsState::Pending));
     }
@@ -1356,7 +1414,12 @@ mod tests {
     #[test]
     fn a_failed_ship_stats_request_is_unavailable_not_empty() {
         let fetched = ShipResults::default().with(5, Err(WgError::TimedOut));
-        let stats = visible_roster().stats_for(&vehicle("Seen", Relation::Ally, 1), &fetched, None);
+        let stats = visible_roster().stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &fetched,
+            None,
+            StatMode::Random,
+        );
         assert_eq!(ship_state_of(stats), Some(ShipStatsState::Unavailable));
     }
 
@@ -1364,16 +1427,18 @@ mod tests {
     fn a_player_without_battles_in_the_ship_is_ready_with_no_ship_line() {
         let other_ship = ShipRecord {
             ship_id: 2,
-            pvp: Totals {
+            blocks: pvp_only(Totals {
                 battles: 3,
                 ..Totals::default()
-            },
-            pvp_solo: None,
-            pvp_div2: None,
-            pvp_div3: None,
+            }),
         };
         let fetched = ShipResults::default().with(5, Ok(vec![other_ship]));
-        let stats = visible_roster().stats_for(&vehicle("Seen", Relation::Ally, 1), &fetched, None);
+        let stats = visible_roster().stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &fetched,
+            None,
+            StatMode::Random,
+        );
         assert!(matches!(
             stats,
             PlayerStats::Loaded {
@@ -1387,13 +1452,18 @@ mod tests {
     #[test]
     fn division_lines_come_from_the_account_and_the_ship_in_battle() {
         let base = visible_roster();
+        let base_account = base.accounts[&5].clone();
         let account = AccountRecord {
-            pvp_div2: Some(Totals {
-                battles: 4,
-                wins: 3,
-                ..Totals::default()
-            }),
-            ..base.accounts[&5].clone()
+            blocks: with_block(
+                base_account.blocks.clone(),
+                "pvp_div2",
+                Totals {
+                    battles: 4,
+                    wins: 3,
+                    ..Totals::default()
+                },
+            ),
+            ..base_account
         };
         let roster = Roster {
             accounts: HashMap::from([(5, account)]),
@@ -1401,21 +1471,27 @@ mod tests {
         };
         let in_battle = ShipRecord {
             ship_id: 1,
-            pvp: Totals {
-                battles: 9,
-                wins: 5,
-                ..Totals::default()
-            },
-            pvp_solo: None,
-            pvp_div2: None,
-            pvp_div3: Some(Totals {
-                battles: 2,
-                wins: 2,
-                ..Totals::default()
-            }),
+            blocks: with_block(
+                pvp_only(Totals {
+                    battles: 9,
+                    wins: 5,
+                    ..Totals::default()
+                }),
+                "pvp_div3",
+                Totals {
+                    battles: 2,
+                    wins: 2,
+                    ..Totals::default()
+                },
+            ),
         };
         let fetched = ShipResults::default().with(5, Ok(vec![in_battle]));
-        let stats = roster.stats_for(&vehicle("Seen", Relation::Ally, 1), &fetched, None);
+        let stats = roster.stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &fetched,
+            None,
+            StatMode::Random,
+        );
         let PlayerStats::Loaded {
             overall_div2,
             overall_div3,
@@ -1432,6 +1508,121 @@ mod tests {
         assert_eq!(ship_div3.map(|line| line.battles), Some(2));
     }
 
+    fn coop_roster(blocks: StatBlocks) -> Roster {
+        let base = visible_roster();
+        let account = AccountRecord {
+            blocks,
+            ..base.accounts[&5].clone()
+        };
+        Roster {
+            accounts: HashMap::from([(5, account)]),
+            ..base
+        }
+    }
+
+    fn battles(battles: u64, wins: u64) -> Totals {
+        Totals {
+            battles,
+            wins,
+            ..Totals::default()
+        }
+    }
+
+    #[test]
+    fn a_coop_battle_reads_every_line_from_coop_blocks() {
+        let roster = coop_roster(with_block(
+            with_block(pvp_only(battles(900, 470)), "pve", battles(30, 27)),
+            "pve_solo",
+            battles(12, 11),
+        ));
+        let in_battle = ShipRecord {
+            ship_id: 1,
+            blocks: with_block(pvp_only(battles(80, 40)), "pve", battles(6, 6)),
+        };
+        let fetched = ShipResults::default().with(5, Ok(vec![in_battle]));
+        let stats = roster.stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &fetched,
+            None,
+            StatMode::Coop,
+        );
+        let PlayerStats::Loaded {
+            overall,
+            overall_solo,
+            overall_div2,
+            ship,
+            ..
+        } = stats
+        else {
+            panic!("expected loaded stats");
+        };
+        assert_eq!((overall.battles, overall.wins), (30, 27));
+        assert_eq!(overall_solo.map(|line| line.battles), Some(12));
+        assert_eq!(overall_div2, None);
+        assert_eq!(ship.map(|line| line.battles), Some(6));
+    }
+
+    #[test]
+    fn a_player_new_to_the_mode_shows_no_battles_rather_than_random_ones() {
+        let roster = coop_roster(pvp_only(battles(900, 470)));
+        let in_battle = ShipRecord {
+            ship_id: 1,
+            blocks: pvp_only(battles(80, 40)),
+        };
+        let fetched = ShipResults::default().with(5, Ok(vec![in_battle]));
+        let stats = roster.stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &fetched,
+            None,
+            StatMode::Coop,
+        );
+        assert!(matches!(
+            stats,
+            PlayerStats::Loaded {
+                overall: StatLine { battles: 0, .. },
+                ship: None,
+                ship_state: ShipStatsState::Ready,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_roster_settles_the_source_from_visible_players_only() {
+        let base = coop_roster(pvp_only(battles(900, 470)));
+        let hidden = AccountRecord {
+            account_id: 6,
+            hidden: true,
+            created_at: None,
+            blocks: StatBlocks::new(),
+        };
+        let roster = Roster {
+            accounts: base.accounts.into_iter().chain([(6, hidden)]).collect(),
+            ..base
+        };
+        assert_eq!(
+            roster.source(Some(StatMode::Coop)),
+            StatSource::random_instead()
+        );
+        let played = coop_roster(with_block(pvp_only(battles(9, 4)), "pve", battles(1, 1)));
+        assert_eq!(
+            played.source(Some(StatMode::Coop)),
+            StatSource::of(StatMode::Coop)
+        );
+    }
+
+    #[test]
+    fn only_player_versus_player_statistics_are_rated() {
+        let expected = ExpectedValues {
+            ships: HashMap::new(),
+        };
+        assert!(rated_against(StatSource::RANDOM, Some(&expected)).is_some());
+        assert!(rated_against(StatSource::of(StatMode::Ranked), Some(&expected)).is_some());
+        assert!(rated_against(StatSource::random_instead(), Some(&expected)).is_some());
+        assert!(rated_against(StatSource::of(StatMode::Coop), Some(&expected)).is_none());
+        assert!(rated_against(StatSource::of(StatMode::Operations), Some(&expected)).is_none());
+    }
+
     fn divisions_by_name(battle: &Battle) -> Vec<(String, Option<u8>)> {
         battle
             .allies
@@ -1443,17 +1634,29 @@ mod tests {
     }
 
     fn loaded_battle(arena: &ArenaInfo) -> Battle {
-        assemble_battle(arena, None, &ShipCatalog::default(), None, |vehicle| {
-            visible_roster().stats_for(vehicle, &ShipResults::default(), None)
-        })
+        assemble_battle(
+            arena,
+            None,
+            StatSource::RANDOM,
+            &ShipCatalog::default(),
+            None,
+            |vehicle| {
+                visible_roster().stats_for(vehicle, &ShipResults::default(), None, StatMode::Random)
+            },
+        )
     }
 
     fn failed_battle(arena: &ArenaInfo) -> Battle {
-        assemble_battle(arena, None, &ShipCatalog::default(), None, |_| {
-            PlayerStats::Failed {
+        assemble_battle(
+            arena,
+            None,
+            StatSource::RANDOM,
+            &ShipCatalog::default(),
+            None,
+            |_| PlayerStats::Failed {
                 reason: "offline".into(),
-            }
-        })
+            },
+        )
     }
 
     #[test]
@@ -1516,8 +1719,12 @@ mod tests {
         let others_done = ShipResults::default()
             .with(6, Ok(Vec::new()))
             .with(7, Err(WgError::TimedOut));
-        let stats =
-            visible_roster().stats_for(&vehicle("Seen", Relation::Ally, 1), &others_done, None);
+        let stats = visible_roster().stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &others_done,
+            None,
+            StatMode::Random,
+        );
         assert_eq!(ship_state_of(stats), Some(ShipStatsState::Pending));
     }
 
@@ -1541,9 +1748,14 @@ mod tests {
     }
 
     fn pending_battle(arena: &ArenaInfo) -> Battle {
-        assemble_battle(arena, None, &ShipCatalog::default(), None, |_| {
-            PlayerStats::Pending
-        })
+        assemble_battle(
+            arena,
+            None,
+            StatSource::RANDOM,
+            &ShipCatalog::default(),
+            None,
+            |_| PlayerStats::Pending,
+        )
     }
 
     #[test]

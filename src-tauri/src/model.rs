@@ -150,6 +150,49 @@ impl ArenaInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatMode {
+    Random,
+    Ranked,
+    Coop,
+    Operations,
+}
+
+impl StatMode {
+    pub fn is_player_versus_player(self) -> bool {
+        matches!(self, StatMode::Random | StatMode::Ranked)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatSource {
+    pub mode: StatMode,
+    pub fallback: bool,
+}
+
+impl StatSource {
+    pub const RANDOM: StatSource = StatSource {
+        mode: StatMode::Random,
+        fallback: false,
+    };
+
+    pub fn random_instead() -> StatSource {
+        StatSource {
+            mode: StatMode::Random,
+            fallback: true,
+        }
+    }
+
+    pub fn of(mode: StatMode) -> StatSource {
+        StatSource {
+            mode,
+            fallback: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Totals {
@@ -316,6 +359,7 @@ pub struct Battle {
     pub id: String,
     pub region: Option<Region>,
     pub arena: ArenaInfo,
+    pub stat_source: StatSource,
     pub allies: Team,
     pub enemies: Team,
 }

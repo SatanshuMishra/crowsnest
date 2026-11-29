@@ -45,6 +45,13 @@ export interface ArenaInfo {
   vehicles: ArenaVehicle[];
 }
 
+export type StatMode = "random" | "ranked" | "coop" | "operations";
+
+export interface StatSource {
+  mode: StatMode;
+  fallback: boolean;
+}
+
 export interface StatLine {
   battles: number;
   wins: number;
@@ -104,6 +111,7 @@ export interface Battle {
   id: string;
   region: Region | null;
   arena: ArenaInfo;
+  statSource: StatSource;
   allies: Team;
   enemies: Team;
 }

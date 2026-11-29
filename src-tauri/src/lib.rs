@@ -3,6 +3,7 @@ mod body;
 mod commands;
 mod game;
 mod model;
+mod modes;
 mod monitor;
 mod rating;
 mod settings;

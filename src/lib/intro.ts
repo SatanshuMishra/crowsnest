@@ -58,6 +58,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 2,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Stats by mode",
+        body: "Ranked, Clan, Co-op and Operations battles now show each player’s statistics in that mode, or Random battle statistics when the mode has none.",
+        hero: { kind: "glyphs", icons: ["layers"] },
+        wash: "green",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

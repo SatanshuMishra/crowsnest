@@ -1,6 +1,6 @@
 # Product
 
-Crowsnest is a desktop match monitor for World of Warships. When a battle loads, it shows every player on both teams with their ship and their public random-battle statistics, so the player can read the match before the first shot.
+Crowsnest is a desktop match monitor for World of Warships. When a battle loads, it shows every player on both teams with their ship and their public statistics in the mode being played, or their random-battle statistics when Wargaming keeps none for that mode, so the player can read the match before the first shot.
 
 ## Who uses it
 

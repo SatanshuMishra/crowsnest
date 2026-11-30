@@ -121,10 +121,19 @@ pub struct ArenaVehicle {
     pub ship_id: u64,
 }
 
+const GAME_TEXT_KEY_PREFIX: &str = "IDS_";
+
 impl ArenaVehicle {
     pub fn is_bot(&self) -> bool {
-        self.name.starts_with(':') || self.player_id <= 0
+        self.name.starts_with(':') || self.player_id <= 0 || is_game_text_key(&self.name)
     }
+}
+
+fn is_game_text_key(name: &str) -> bool {
+    name.strip_prefix(GAME_TEXT_KEY_PREFIX).is_some_and(|key| {
+        key.bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +156,50 @@ pub struct ArenaInfo {
 impl ArenaInfo {
     pub fn fingerprint(&self) -> String {
         format!("{}|{}|{}", self.started_at, self.map_name, self.player_name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatMode {
+    Random,
+    Ranked,
+    Coop,
+    Operations,
+    Clan,
+}
+
+impl StatMode {
+    pub fn is_player_versus_player(self) -> bool {
+        matches!(self, StatMode::Random | StatMode::Ranked | StatMode::Clan)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatSource {
+    pub mode: StatMode,
+    pub fallback: bool,
+}
+
+impl StatSource {
+    pub const RANDOM: StatSource = StatSource {
+        mode: StatMode::Random,
+        fallback: false,
+    };
+
+    pub fn random_instead() -> StatSource {
+        StatSource {
+            mode: StatMode::Random,
+            fallback: true,
+        }
+    }
+
+    pub fn of(mode: StatMode) -> StatSource {
+        StatSource {
+            mode,
+            fallback: false,
+        }
     }
 }
 
@@ -212,6 +265,14 @@ pub struct StatLine {
 }
 
 impl StatLine {
+    pub fn without_damage_and_frags(self) -> StatLine {
+        StatLine {
+            avg_damage: None,
+            avg_frags: None,
+            ..self
+        }
+    }
+
     pub fn from_totals(totals: Totals, personal_rating: Option<f64>) -> StatLine {
         StatLine {
             battles: totals.battles,
@@ -316,6 +377,7 @@ pub struct Battle {
     pub id: String,
     pub region: Option<Region>,
     pub arena: ArenaInfo,
+    pub stat_source: StatSource,
     pub allies: Team,
     pub enemies: Team,
 }
@@ -371,6 +433,40 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vehicle(player_id: i64, name: &str) -> ArenaVehicle {
+        ArenaVehicle {
+            player_id,
+            name: name.into(),
+            relation: Relation::Enemy,
+            ship_id: 1,
+        }
+    }
+
+    #[test]
+    fn bots_are_told_apart_in_every_form_the_game_writes() {
+        for bot in [
+            vehicle(268_553_601, ":Pohl:"),
+            vehicle(-3, "IDS_OP_01_02_MOB_WARSHIP_01"),
+            vehicle(4, "IDS_OP_02_02_BOT_01_1"),
+            vehicle(1, "IDS_OP_CONVOY_FLAGSHIP"),
+            vehicle(0, "Anything"),
+        ] {
+            assert!(bot.is_bot(), "{}", bot.name);
+        }
+    }
+
+    #[test]
+    fn players_with_ordinary_names_are_never_bots() {
+        for player in [
+            vehicle(10_080, "Kestrel_7"),
+            vehicle(1_043_512, "IDS_fan"),
+            vehicle(1_043_513, "IDS"),
+            vehicle(1_043_514, "Ids_OP_01"),
+        ] {
+            assert!(!player.is_bot(), "{}", player.name);
+        }
+    }
 
     #[test]
     fn a_new_snapshot_reports_no_game_connection_on_the_wire() {

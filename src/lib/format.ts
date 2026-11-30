@@ -1,4 +1,4 @@
-import type { Region, ShipClass } from "./types";
+import type { Region, ShipClass, StatMode, StatSource } from "./types";
 
 export const MISSING = "–";
 export const THIN_SPACE = String.fromCharCode(0x2009);
@@ -145,6 +145,36 @@ export function matchType(gameType: string, matchGroup: string): string {
     return known;
   }
   return humanizeIdentifier(gameType) || humanizeIdentifier(matchGroup) || MISSING;
+}
+
+const STAT_MODES: Record<StatMode, { name: string; battles: string }> = {
+  random: { name: "Random", battles: "random battles" },
+  ranked: { name: "Ranked", battles: "ranked battles" },
+  coop: { name: "Co-op", battles: "co-op battles" },
+  operations: { name: "Operations", battles: "operations" },
+  clan: { name: "Clan", battles: "clan battles" },
+};
+
+export const RANDOM_SOURCE: StatSource = { mode: "random", fallback: false };
+
+export function statModeName(mode: StatMode): string {
+  return STAT_MODES[mode].name;
+}
+
+export function statModeBattles(mode: StatMode): string {
+  return STAT_MODES[mode].battles;
+}
+
+export function sourceTag(source: StatSource): string | null {
+  return source.mode === "random" && !source.fallback ? null : statModeName(source.mode);
+}
+
+export function fallbackReason(source: StatSource, playing: string): string | null {
+  if (!source.fallback) {
+    return null;
+  }
+  const missing = playing === MISSING ? "statistics for this mode" : `${playing} statistics`;
+  return `Wargaming has no ${missing} for these players, so these are their Random battle statistics.`;
 }
 
 export interface ShipClassBadge {

@@ -12,7 +12,7 @@ import {
 } from "./intro";
 
 const NEXT_RELEASE: Release = {
-  version: 2,
+  version: INTRO_VERSION + 1,
   appearanceSteps: false,
   features: [
     {
@@ -26,7 +26,15 @@ const NEXT_RELEASE: Release = {
 
 const LATER = [...(RELEASES as Release[]), NEXT_RELEASE];
 
-const THIS_RELEASE = ["Colour palettes", "Live previews", "Keep on top", "step 1", "step 2", "step 3"];
+const EVERY_RELEASE = [
+  "Colour palettes",
+  "Live previews",
+  "Keep on top",
+  "Stats by mode",
+  "step 1",
+  "step 2",
+  "step 3",
+];
 
 function titles(pages: Page[]): string[] {
   return pages.map((page) => (page.kind === "feature" ? page.feature.title : `step ${page.number}`));
@@ -34,8 +42,15 @@ function titles(pages: Page[]): string[] {
 
 describe("onboardingPages", () => {
   it("shows every player what is new and then the appearance steps, whether they installed or updated", () => {
-    expect(titles(onboardingPages("release", null))).toEqual(THIS_RELEASE);
-    expect(titles(onboardingPages("release", 0))).toEqual(THIS_RELEASE);
+    expect(titles(onboardingPages("release", null))).toEqual(EVERY_RELEASE);
+    expect(titles(onboardingPages("release", 0))).toEqual(EVERY_RELEASE);
+  });
+
+  it("shows someone who saw the first release the later pages without the appearance steps", () => {
+    const later = titles(onboardingPages("release", 1));
+    expect(later).toContain("Stats by mode");
+    expect(later).not.toContain("Colour palettes");
+    expect(later).not.toContain("step 1");
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {
@@ -43,7 +58,7 @@ describe("onboardingPages", () => {
   });
 
   it("shows only the features of a later release to someone who already saw this one", () => {
-    expect(titles(onboardingPages("release", 1, LATER))).toEqual(["Division marks"]);
+    expect(titles(onboardingPages("release", INTRO_VERSION, LATER))).toEqual(["Division marks"]);
   });
 
   it("keeps the appearance steps for someone who never saw this release", () => {
@@ -51,6 +66,7 @@ describe("onboardingPages", () => {
       "Colour palettes",
       "Live previews",
       "Keep on top",
+      "Stats by mode",
       "Division marks",
       "step 1",
       "step 2",
@@ -69,12 +85,12 @@ describe("introAudience", () => {
   it("stays closed once the latest release has been seen", () => {
     expect(introAudience(INTRO_VERSION)).toBeNull();
     expect(introAudience(INTRO_VERSION + 1)).toBeNull();
-    expect(introAudience(2, LATER)).toBeNull();
+    expect(introAudience(NEXT_RELEASE.version, LATER)).toBeNull();
   });
 
   it("stays closed for a release with nothing to show", () => {
-    const quiet = [...LATER, { version: 3, appearanceSteps: false, features: [] }];
-    expect(introAudience(2, quiet)).toBeNull();
+    const quiet = [...LATER, { version: NEXT_RELEASE.version + 1, appearanceSteps: false, features: [] }];
+    expect(introAudience(NEXT_RELEASE.version, quiet)).toBeNull();
   });
 });
 

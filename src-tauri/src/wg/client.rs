@@ -29,12 +29,7 @@ const TOTALS_FIELDS: [&str; 6] = [
     "frags",
     "xp",
 ];
-const ACCOUNT_SPLITS: [&str; 3] = [
-    "statistics.pvp_solo",
-    "statistics.pvp_div2",
-    "statistics.pvp_div3",
-];
-const SHIP_SPLITS: [&str; 3] = ["pvp_solo", "pvp_div2", "pvp_div3"];
+const BLOCK_RETURNED_UNASKED: &str = "pvp";
 const SHIP_FIELDS: &str = "ship_id,name,tier,type,nation,is_premium,is_special";
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -57,24 +52,26 @@ pub enum WgError {
     Decode(String),
 }
 
+pub type StatBlocks = BTreeMap<String, Totals>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRecord {
     pub account_id: u64,
     pub hidden: bool,
     pub created_at: Option<i64>,
-    pub pvp: Option<Totals>,
-    pub pvp_solo: Option<Totals>,
-    pub pvp_div2: Option<Totals>,
-    pub pvp_div3: Option<Totals>,
+    pub blocks: StatBlocks,
+}
+
+impl AccountRecord {
+    pub fn shares_statistics(&self) -> bool {
+        !self.hidden && !self.blocks.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShipRecord {
     pub ship_id: u64,
-    pub pvp: Totals,
-    pub pvp_solo: Option<Totals>,
-    pub pvp_div2: Option<Totals>,
-    pub pvp_div3: Option<Totals>,
+    pub blocks: StatBlocks,
 }
 
 #[derive(Clone)]
@@ -108,13 +105,21 @@ impl WgClient {
             .await
     }
 
-    pub async fn accounts(&self, ids: &[u64]) -> Result<HashMap<u64, AccountRecord>, WgError> {
-        self.gather(account_info_requests(ids), parse_accounts)
+    pub async fn accounts(
+        &self,
+        ids: &[u64],
+        blocks: &[&str],
+    ) -> Result<HashMap<u64, AccountRecord>, WgError> {
+        self.gather(account_info_requests(ids, blocks), parse_accounts)
             .await
     }
 
-    pub async fn ship_stats(&self, account_id: u64) -> Result<Vec<ShipRecord>, WgError> {
-        let payload = self.call(&ship_stats_request(account_id)).await?;
+    pub async fn ship_stats(
+        &self,
+        account_id: u64,
+        blocks: &[&str],
+    ) -> Result<Vec<ShipRecord>, WgError> {
+        let payload = self.call(&ship_stats_request(account_id, blocks)).await?;
         parse_ship_stats(payload, account_id)
     }
 
@@ -373,32 +378,57 @@ fn account_list_requests(names: &[String]) -> Vec<ApiRequest> {
         .collect()
 }
 
-fn account_info_requests(ids: &[u64]) -> Vec<ApiRequest> {
+fn account_info_requests(ids: &[u64], blocks: &[&str]) -> Vec<ApiRequest> {
+    let prefixed: Vec<String> = blocks
+        .iter()
+        .map(|block| format!("statistics.{block}"))
+        .collect();
+    let prefixed: Vec<&str> = prefixed.iter().map(String::as_str).collect();
     ids.chunks(BATCH_SIZE)
         .map(|chunk| {
             ApiRequest::new(
                 "account",
                 "info",
-                vec![
-                    ("account_id", joined(chunk)),
-                    ("fields", account_info_fields()),
-                    ("extra", ACCOUNT_SPLITS.join(",")),
-                ],
+                with_extra(
+                    vec![
+                        ("account_id", joined(chunk)),
+                        ("fields", account_info_fields(&prefixed)),
+                    ],
+                    blocks,
+                    "statistics.",
+                ),
             )
         })
         .collect()
 }
 
-fn ship_stats_request(account_id: u64) -> ApiRequest {
+fn ship_stats_request(account_id: u64, blocks: &[&str]) -> ApiRequest {
     ApiRequest::new(
         "ships",
         "stats",
-        vec![
-            ("account_id", account_id.to_string()),
-            ("fields", ship_stats_fields()),
-            ("extra", SHIP_SPLITS.join(",")),
-        ],
+        with_extra(
+            vec![
+                ("account_id", account_id.to_string()),
+                ("fields", ship_stats_fields(blocks)),
+            ],
+            blocks,
+            "",
+        ),
     )
+}
+
+fn with_extra(
+    params: Vec<(&'static str, String)>,
+    blocks: &[&str],
+    prefix: &str,
+) -> Vec<(&'static str, String)> {
+    let extra: Vec<String> = blocks
+        .iter()
+        .filter(|block| **block != BLOCK_RETURNED_UNASKED)
+        .map(|block| format!("{prefix}{block}"))
+        .collect();
+    let extra = (!extra.is_empty()).then(|| ("extra", extra.join(",")));
+    params.into_iter().chain(extra).collect()
 }
 
 fn clan_info_requests(ids: &[u64]) -> Vec<ApiRequest> {
@@ -435,20 +465,18 @@ fn totals_fields(prefix: &str) -> impl Iterator<Item = String> {
         .map(move |field| format!("{prefix}.{field}"))
 }
 
-fn account_info_fields() -> String {
+fn account_info_fields(blocks: &[&str]) -> String {
     ["account_id", "hidden_profile", "created_at"]
         .into_iter()
         .map(str::to_owned)
-        .chain(totals_fields("statistics.pvp"))
-        .chain(ACCOUNT_SPLITS.into_iter().flat_map(totals_fields))
+        .chain(blocks.iter().flat_map(|block| totals_fields(block)))
         .collect::<Vec<_>>()
         .join(",")
 }
 
-fn ship_stats_fields() -> String {
+fn ship_stats_fields(blocks: &[&str]) -> String {
     iter::once("ship_id".to_owned())
-        .chain(totals_fields("pvp"))
-        .chain(SHIP_SPLITS.into_iter().flat_map(totals_fields))
+        .chain(blocks.iter().flat_map(|block| totals_fields(block)))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -557,24 +585,25 @@ struct RawListedAccount {
 struct RawAccount {
     hidden_profile: Option<bool>,
     created_at: Option<i64>,
-    statistics: Option<RawAccountStatistics>,
-}
-
-#[derive(Deserialize, Default)]
-struct RawAccountStatistics {
-    pvp: Option<RawTotals>,
-    pvp_solo: Option<RawTotals>,
-    pvp_div2: Option<RawTotals>,
-    pvp_div3: Option<RawTotals>,
+    statistics: Option<HashMap<String, Value>>,
 }
 
 #[derive(Deserialize)]
 struct RawShipStats {
     ship_id: u64,
-    pvp: Option<RawTotals>,
-    pvp_solo: Option<RawTotals>,
-    pvp_div2: Option<RawTotals>,
-    pvp_div3: Option<RawTotals>,
+    #[serde(flatten)]
+    blocks: HashMap<String, Value>,
+}
+
+fn stat_blocks(raw: HashMap<String, Value>) -> StatBlocks {
+    raw.into_iter()
+        .filter(|(_, value)| value.is_object())
+        .filter_map(|(name, value)| {
+            serde_json::from_value::<RawTotals>(value)
+                .ok()
+                .map(|totals| (name, Totals::from(totals)))
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -628,15 +657,11 @@ fn parse_accounts(payload: Payload) -> Result<HashMap<u64, AccountRecord>, WgErr
 }
 
 fn account_record(account_id: u64, raw: RawAccount, listed_hidden: bool) -> AccountRecord {
-    let statistics = raw.statistics.unwrap_or_default();
     AccountRecord {
         account_id,
         hidden: raw.hidden_profile.unwrap_or_default() || listed_hidden,
         created_at: raw.created_at,
-        pvp: statistics.pvp.map(Totals::from),
-        pvp_solo: statistics.pvp_solo.map(Totals::from),
-        pvp_div2: statistics.pvp_div2.map(Totals::from),
-        pvp_div3: statistics.pvp_div3.map(Totals::from),
+        blocks: stat_blocks(raw.statistics.unwrap_or_default()),
     }
 }
 
@@ -659,10 +684,7 @@ fn parse_ship_stats(payload: Payload, account_id: u64) -> Result<Vec<ShipRecord>
 fn ship_record(raw: RawShipStats) -> ShipRecord {
     ShipRecord {
         ship_id: raw.ship_id,
-        pvp: raw.pvp.map(Totals::from).unwrap_or_default(),
-        pvp_solo: raw.pvp_solo.map(Totals::from),
-        pvp_div2: raw.pvp_div2.map(Totals::from),
-        pvp_div3: raw.pvp_div3.map(Totals::from),
+        blocks: stat_blocks(raw.blocks),
     }
 }
 
@@ -767,6 +789,15 @@ mod tests {
             Region::Eu,
             application_id.to_owned(),
         )
+    }
+
+    const RANDOM_BLOCKS: [&str; 4] = ["pvp", "pvp_solo", "pvp_div2", "pvp_div3"];
+
+    fn blocks(entries: &[(&str, Totals)]) -> StatBlocks {
+        entries
+            .iter()
+            .map(|(name, totals)| ((*name).to_owned(), *totals))
+            .collect()
     }
 
     fn totals(battles: u64, wins: u64, survived: u64, damage: u64, frags: u64, xp: u64) -> Totals {
@@ -884,10 +915,21 @@ mod tests {
                 account_id: 500_100_001,
                 hidden: false,
                 created_at: Some(1_420_070_400),
-                pvp: Some(totals(4210, 2315, 1580, 194_502_300, 4630, 5_262_500)),
-                pvp_solo: Some(totals(3100, 1674, 1120, 140_120_400, 3350, 3_844_000)),
-                pvp_div2: Some(totals(800, 462, 330, 39_200_000, 920, 1_020_000)),
-                pvp_div3: Some(totals(310, 179, 130, 15_181_900, 360, 398_500)),
+                blocks: blocks(&[
+                    (
+                        "pvp",
+                        totals(4210, 2315, 1580, 194_502_300, 4630, 5_262_500)
+                    ),
+                    (
+                        "pvp_solo",
+                        totals(3100, 1674, 1120, 140_120_400, 3350, 3_844_000)
+                    ),
+                    (
+                        "pvp_div2",
+                        totals(800, 462, 330, 39_200_000, 920, 1_020_000)
+                    ),
+                    ("pvp_div3", totals(310, 179, 130, 15_181_900, 360, 398_500)),
+                ]),
             }
         );
         assert_eq!(
@@ -896,19 +938,13 @@ mod tests {
                 account_id: 500_100_002,
                 hidden: true,
                 created_at: Some(1_451_606_400),
-                pvp: None,
-                pvp_solo: None,
-                pvp_div2: None,
-                pvp_div3: None,
+                blocks: StatBlocks::new(),
             }
         );
         assert_eq!(
-            accounts[&500_100_003].pvp,
-            Some(totals(12, 5, 3, 301_200, 6, 9800))
+            accounts[&500_100_003].blocks,
+            blocks(&[("pvp", totals(12, 5, 3, 301_200, 6, 9800))])
         );
-        assert_eq!(accounts[&500_100_003].pvp_solo, None);
-        assert_eq!(accounts[&500_100_003].pvp_div2, None);
-        assert_eq!(accounts[&500_100_003].pvp_div3, None);
         assert!(!accounts.contains_key(&500_100_004));
     }
 
@@ -920,17 +956,22 @@ mod tests {
             records[0],
             ShipRecord {
                 ship_id: 4_181_604_176,
-                pvp: totals(310, 182, 121, 30_380_000, 372, 527_000),
-                pvp_solo: Some(totals(240, 137, 90, 23_280_000, 281, 400_800)),
-                pvp_div2: Some(totals(50, 32, 22, 5_100_000, 65, 90_000)),
-                pvp_div3: Some(totals(20, 13, 9, 2_000_000, 26, 36_200)),
+                blocks: blocks(&[
+                    ("pvp", totals(310, 182, 121, 30_380_000, 372, 527_000)),
+                    ("pvp_solo", totals(240, 137, 90, 23_280_000, 281, 400_800)),
+                    ("pvp_div2", totals(50, 32, 22, 5_100_000, 65, 90_000)),
+                    ("pvp_div3", totals(20, 13, 9, 2_000_000, 26, 36_200)),
+                ]),
             }
         );
-        assert_eq!(records[1].pvp_solo, None);
-        assert_eq!(records[2].pvp_solo, None);
-        assert_eq!(records[1].pvp_div2, None);
-        assert_eq!(records[2].pvp_div3, None);
-        assert_eq!(records[2].pvp, totals(7, 4, 2, 361_000, 5, 8400));
+        assert!(!records[1].blocks.contains_key("pvp_solo"));
+        assert!(!records[2].blocks.contains_key("pvp_solo"));
+        assert!(!records[1].blocks.contains_key("pvp_div2"));
+        assert!(!records[2].blocks.contains_key("pvp_div3"));
+        assert_eq!(
+            records[2].blocks.get("pvp"),
+            Some(&totals(7, 4, 2, 361_000, 5, 8400))
+        );
     }
 
     #[test]
@@ -1045,7 +1086,7 @@ mod tests {
     #[test]
     fn account_and_clan_lookups_batch_ids_by_one_hundred() {
         let ids = account_ids(230);
-        let info = account_info_requests(&ids);
+        let info = account_info_requests(&ids, &RANDOM_BLOCKS);
         let clans = clan_info_requests(&ids);
         for requests in [&info, &clans] {
             let batch_sizes: Vec<usize> = requests
@@ -1075,13 +1116,13 @@ mod tests {
     #[test]
     fn empty_inputs_need_no_requests() {
         assert!(account_list_requests(&[]).is_empty());
-        assert!(account_info_requests(&[]).is_empty());
+        assert!(account_info_requests(&[], &RANDOM_BLOCKS).is_empty());
         assert!(clan_info_requests(&[]).is_empty());
     }
 
     #[test]
     fn ship_stats_request_asks_for_every_ship_of_one_account() {
-        let request = ship_stats_request(500_100_001);
+        let request = ship_stats_request(500_100_001, &RANDOM_BLOCKS);
         let url = request_url(Region::Eu, APPLICATION_ID, &request).expect("url");
         assert_eq!(url.host_str(), Some("api.worldofwarships.eu"));
         assert_eq!(url.path(), "/wows/ships/stats/");
@@ -1093,6 +1134,35 @@ mod tests {
         assert!(pairs["fields"].contains("pvp_solo.xp"));
         assert!(pairs["fields"].contains("pvp_div2.frags"));
         assert!(pairs["fields"].contains("pvp_div3.xp"));
+    }
+
+    #[test]
+    fn mode_blocks_other_than_random_totals_are_asked_for_as_extras() {
+        let coop = ["pve", "pve_solo", "pvp"];
+        let info = account_info_requests(&account_ids(2), &coop);
+        assert_eq!(
+            param(&info[0], "extra"),
+            Some("statistics.pve,statistics.pve_solo")
+        );
+        let fields = param(&info[0], "fields").unwrap_or_default();
+        assert!(fields.contains("statistics.pve.damage_dealt"));
+        assert!(fields.contains("statistics.pvp.battles"));
+        let ships = ship_stats_request(500_100_001, &coop);
+        assert_eq!(param(&ships, "extra"), Some("pve,pve_solo"));
+        assert!(param(&ships, "fields").is_some_and(|fields| fields.contains("pve_solo.frags")));
+        let random_only = ship_stats_request(500_100_001, &["pvp"]);
+        assert_eq!(param(&random_only, "extra"), None);
+    }
+
+    #[test]
+    fn any_returned_block_is_read_and_non_totals_are_skipped() {
+        let body = r#"{"status":"ok","meta":{"count":1},"data":{"7":{"hidden_profile":false,"created_at":1,"statistics":{"pve":{"battles":3,"wins":2},"pve_div2":null,"battles":12}}}}"#;
+        let accounts = parse_accounts(payload(body)).expect("accounts");
+        assert_eq!(
+            accounts[&7].blocks,
+            blocks(&[("pve", totals(3, 2, 0, 0, 0, 0))])
+        );
+        assert!(accounts[&7].shares_statistics());
     }
 
     #[test]
@@ -1307,8 +1377,8 @@ mod tests {
         let client = client(APPLICATION_ID);
         assert_send(client.verify_application_id());
         assert_send(client.account_ids(&[]));
-        assert_send(client.accounts(&[]));
-        assert_send(client.ship_stats(1));
+        assert_send(client.accounts(&[], &RANDOM_BLOCKS));
+        assert_send(client.ship_stats(1, &RANDOM_BLOCKS));
         assert_send(client.clan_tags(&[]));
         assert_send(client.ships());
     }
@@ -1333,7 +1403,10 @@ mod tests {
     async fn empty_lookups_resolve_without_a_request() {
         let client = client(APPLICATION_ID);
         assert_eq!(client.account_ids(&[]).await, Ok(HashMap::new()));
-        assert_eq!(client.accounts(&[]).await, Ok(HashMap::new()));
+        assert_eq!(
+            client.accounts(&[], &RANDOM_BLOCKS).await,
+            Ok(HashMap::new())
+        );
         assert_eq!(client.clan_tags(&[]).await, Ok(HashMap::new()));
     }
 

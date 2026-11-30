@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.1.0...v1.2.0) (2026-11-30)
+
+
+### Features
+
+* **monitor:** name the statistics mode in the tables and player sheet ([4421905](https://github.com/SatanshuMishra/crowsnest/commit/4421905e7604871a449d9c37acc550a4a9124e37))
+* **onboarding:** announce statistics by mode on the What is new pages ([8e5e373](https://github.com/SatanshuMishra/crowsnest/commit/8e5e37377d07e86efd0135e51bb30987e9d6b96c))
+* **stats:** load statistics for the mode being played, falling back to Random per match ([d586dfa](https://github.com/SatanshuMishra/crowsnest/commit/d586dfacf61f81fe841e53b799fb4e42a821f26c))
+* **stats:** read Clan battle and hard Operations statistics ([4300ff8](https://github.com/SatanshuMishra/crowsnest/commit/4300ff81250442bf37300844a716fdc2f9aca824))
+* **stats:** show statistics for the mode being played ([9c692ad](https://github.com/SatanshuMishra/crowsnest/commit/9c692ad6e9589df7b9e08ac0d45a57510e2e50a0))
+
+
+### Bug Fixes
+
+* **monitor:** recognise Operations bots named with game text keys ([ec2198d](https://github.com/SatanshuMishra/crowsnest/commit/ec2198d3d36e725320bb478c1c49b256f29c47f5))
+* **monitor:** speak a separator before mode tags and test the hidden-player rule ([34b23bf](https://github.com/SatanshuMishra/crowsnest/commit/34b23bf0e775502caec0b6169d604c57f75096cc))
+
 ## [1.1.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.0.2...v1.1.0) (2026-11-24)
 
 

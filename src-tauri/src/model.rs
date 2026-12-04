@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -382,6 +383,50 @@ pub struct Battle {
     pub enemies: Team,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSlot {
+    pub id: u8,
+    pub name: String,
+    pub description: Option<String>,
+    pub cost: u8,
+    pub column: u8,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillGrid {
+    pub ship_class: ShipClass,
+    pub skills: Vec<SkillSlot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCatalog {
+    pub build: u32,
+    pub grids: Vec<SkillGrid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum CaptainBuild {
+    Learned { skills: Vec<u8> },
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainReport {
+    pub battle_id: String,
+    pub build: u32,
+    pub players: BTreeMap<String, CaptainBuild>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
@@ -504,5 +549,66 @@ mod tests {
         assert_eq!(hidden["accountId"], 3);
         let not_found = serde_json::to_value(PlayerStats::NotFound).unwrap();
         assert_eq!(not_found["kind"], "notFound");
+    }
+
+    #[test]
+    fn captain_builds_are_tagged_by_kind_in_camel_case_on_the_wire() {
+        let report = CaptainReport {
+            battle_id: "2026-12-03T18:15:25|spaces/20_NE_two_brothers|Rook".into(),
+            build: 13_699_633,
+            players: BTreeMap::from([
+                (
+                    "Rook".to_owned(),
+                    CaptainBuild::Learned { skills: vec![3, 8] },
+                ),
+                ("Pawn".to_owned(), CaptainBuild::Unknown),
+            ]),
+        };
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({
+                "battleId": "2026-12-03T18:15:25|spaces/20_NE_two_brothers|Rook",
+                "build": 13_699_633,
+                "players": {
+                    "Rook": { "kind": "learned", "skills": [3, 8] },
+                    "Pawn": { "kind": "unknown" }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn skill_grids_name_their_ship_class_in_camel_case_on_the_wire() {
+        let catalog = SkillCatalog {
+            build: 13_699_633,
+            grids: vec![SkillGrid {
+                ship_class: ShipClass::AirCarrier,
+                skills: vec![SkillSlot {
+                    id: 3,
+                    name: "Grease the Gears".into(),
+                    description: None,
+                    cost: 1,
+                    column: 2,
+                    icon: None,
+                }],
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&catalog).unwrap(),
+            serde_json::json!({
+                "build": 13_699_633,
+                "grids": [{
+                    "shipClass": "airCarrier",
+                    "skills": [{
+                        "id": 3,
+                        "name": "Grease the Gears",
+                        "description": null,
+                        "cost": 1,
+                        "column": 2,
+                        "icon": null
+                    }]
+                }]
+            })
+        );
     }
 }

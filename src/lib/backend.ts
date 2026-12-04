@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AppInfo, GameInstall, Region, Settings, Snapshot } from "./types";
+import type { AppInfo, CaptainReport, GameInstall, Region, Settings, SkillCatalog, Snapshot } from "./types";
 
 export const SNAPSHOT_EVENT = "snapshot";
 
@@ -15,6 +15,8 @@ export const backend = {
   refresh: () => invoke<void>("refresh"),
   appInfo: () => invoke<AppInfo>("app_info"),
   openLogFolder: () => invoke<void>("open_log_folder"),
+  captainReport: () => invoke<CaptainReport>("captain_report"),
+  skillCatalog: (build: number) => invoke<SkillCatalog>("skill_catalog", { build }),
   onSnapshot: (handler: (snapshot: Snapshot) => void): Promise<UnlistenFn> =>
     listen<Snapshot>(SNAPSHOT_EVENT, (event) => handler(event.payload)),
 };

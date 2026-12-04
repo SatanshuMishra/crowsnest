@@ -36,6 +36,7 @@ const CREW_PARAMS_ID: &str = "paramsId";
 const SHIP_CONFIG_HEADER_WORDS: usize = 3;
 const UNIT_SPACER_SINCE: Version = Version::base(13, 2, 0);
 const MODERNIZATION_OPTIONS_LIMIT: u32 = 64;
+const MODERNIZATION_SLOTS_LIMIT: u32 = 16;
 
 type RawPlayer = HashMap<i64, String>;
 type LearnedSkills = Vec<Vec<u8>>;
@@ -361,7 +362,9 @@ fn slotted_modernizations(blob: &[u8], version: &Version) -> Option<Vec<u64>> {
     let unit_count = usize::try_from(*words.get(SHIP_CONFIG_HEADER_WORDS)?).ok()?;
     let spacer = usize::from(version.is_at_least(&UNIT_SPACER_SINCE));
     let section = SHIP_CONFIG_HEADER_WORDS + 1 + unit_count + spacer;
-    let slots = *words.get(section)?;
+    let slots = *words
+        .get(section)
+        .filter(|slots| **slots <= MODERNIZATION_SLOTS_LIMIT)?;
     let (fitted, _) = (0..slots).try_fold((Vec::new(), section + 1), |(fitted, at), _| {
         let chosen = *words.get(at)?;
         let owned = *words.get(at + 1)?;
@@ -968,6 +971,18 @@ mod tests {
                 ],
             })
         );
+    }
+
+    #[test]
+    fn a_ship_configuration_claiming_more_upgrade_slots_than_any_ship_has_is_not_read_as_slotted() {
+        let header = [1, word(SHIP_ID), 21, 3, word(HULL_ID), ARTILLERY_ID, 0, 0];
+        let slotted = |slots: u32| {
+            let empty_slots = vec![0; usize::try_from(slots * 2).unwrap()];
+            let words = [header.as_slice(), &[slots], &empty_slots].concat();
+            slotted_modernizations(&blob(&words), &current_version())
+        };
+        assert_eq!(slotted(MODERNIZATION_SLOTS_LIMIT), Some(Vec::new()));
+        assert_eq!(slotted(MODERNIZATION_SLOTS_LIMIT + 1), None);
     }
 
     #[test]

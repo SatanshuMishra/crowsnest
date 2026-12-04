@@ -143,6 +143,51 @@ export interface CaptainReport {
   players: Record<string, CaptainBuild>;
 }
 
+export type ImpactUnit =
+  | "kilometres"
+  | "metres"
+  | "millimetres"
+  | "seconds"
+  | "knots"
+  | "degreesPerSecond"
+  | "percent"
+  | "hitPoints"
+  | "count"
+  | "plain";
+
+export type ImpactEffect = "better" | "worse" | "neutral";
+
+export interface ImpactLine {
+  label: string;
+  before: number;
+  after: number;
+  unit: ImpactUnit;
+  effect: ImpactEffect;
+}
+
+export type SkillCondition =
+  | "undetected"
+  | "detected"
+  | "enemyNearby"
+  | "noEnemyNearby"
+  | "outnumbered"
+  | "airDefenseActive"
+  | "consumableActive"
+  | "lowBattery"
+  | "damaged"
+  | "other";
+
+export interface SkillImpact {
+  id: number;
+  lines: ImpactLine[];
+  condition: SkillCondition | null;
+}
+
+export interface CaptainImpacts {
+  battleId: string;
+  players: Record<string, SkillImpact[]>;
+}
+
 export type Phase =
   | "needsInstall"
   | "needsApplicationId"

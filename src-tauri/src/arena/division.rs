@@ -190,19 +190,23 @@ fn divisions_in(players: &[&RawPlayer], arena: &ArenaInfo) -> Option<Divisions> 
     if crosses_teams {
         return None;
     }
-    let lettered = |friendly: bool| {
+    let divisions_of = |friendly: bool| {
         groups
             .iter()
             .filter(move |group| group[0].friendly == friendly)
             .filter(|group| (2..=LARGEST_DIVISION).contains(&group.len()))
+    };
+    Some(
+        divisions_of(true)
+            .chain(divisions_of(false))
             .zip(1u8..)
             .flat_map(|(group, number)| {
                 group
                     .iter()
                     .map(move |seat| (seat.name.to_string(), number))
             })
-    };
-    Some(lettered(true).chain(lettered(false)).collect())
+            .collect(),
+    )
 }
 
 fn seat_of<'a>(raw: &RawPlayer, humans: &HashMap<String, (&'a str, bool)>) -> Option<Seat<'a>> {
@@ -315,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn division_mates_are_numbered_per_team_in_order_of_their_division_id() {
+    fn divisions_are_numbered_once_across_the_match_allies_first_in_order_of_their_division_id() {
         let battle = arena(&[
             ("Rook", Relation::Me),
             ("Bishop", Relation::Ally),
@@ -339,9 +343,29 @@ mod tests {
             ("Pawn", 1),
             ("Rook", 2),
             ("Bishop", 2),
-            ("King", 1),
-            ("Castle", 1),
+            ("King", 3),
+            ("Castle", 3),
         ]);
+        assert_eq!(read(&players, &battle), expected);
+    }
+
+    #[test]
+    fn enemy_divisions_take_the_first_letters_when_allies_have_none() {
+        let battle = arena(&[
+            ("Rook", Relation::Me),
+            ("King", Relation::Enemy),
+            ("Castle", Relation::Enemy),
+            ("Queen", Relation::Enemy),
+            ("Pawn", Relation::Enemy),
+        ]);
+        let players = [
+            raw("Rook", 0),
+            raw("King", 800),
+            raw("Castle", 800),
+            raw("Queen", 300),
+            raw("Pawn", 300),
+        ];
+        let expected = expect(&[("Queen", 1), ("Pawn", 1), ("King", 2), ("Castle", 2)]);
         assert_eq!(read(&players, &battle), expected);
     }
 

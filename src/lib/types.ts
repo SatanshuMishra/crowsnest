@@ -116,6 +116,33 @@ export interface Battle {
   enemies: Team;
 }
 
+export interface SkillSlot {
+  id: number;
+  name: string;
+  description: string | null;
+  cost: number;
+  column: number;
+  icon: string | null;
+}
+
+export interface SkillGrid {
+  shipClass: ShipClass;
+  skills: SkillSlot[];
+}
+
+export interface SkillCatalog {
+  build: number;
+  grids: SkillGrid[];
+}
+
+export type CaptainBuild = { kind: "learned"; skills: number[] } | { kind: "notSpotted" } | { kind: "unknown" };
+
+export interface CaptainReport {
+  battleId: string;
+  build: number;
+  players: Record<string, CaptainBuild>;
+}
+
 export type Phase =
   | "needsInstall"
   | "needsApplicationId"

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -380,6 +381,51 @@ pub struct Battle {
     pub stat_source: StatSource,
     pub allies: Team,
     pub enemies: Team,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSlot {
+    pub id: u8,
+    pub name: String,
+    pub description: Option<String>,
+    pub cost: u8,
+    pub column: u8,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillGrid {
+    pub ship_class: ShipClass,
+    pub skills: Vec<SkillSlot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCatalog {
+    pub build: u32,
+    pub grids: Vec<SkillGrid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum CaptainBuild {
+    Learned { skills: Vec<u8> },
+    NotSpotted,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainReport {
+    pub battle_id: String,
+    pub build: u32,
+    pub players: BTreeMap<String, CaptainBuild>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

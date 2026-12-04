@@ -94,6 +94,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 5,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Captain builds",
+        body: "Click a player and choose This battle to see their captain’s skills, with enemies shown once they have been spotted.",
+        hero: { kind: "glyphs", icons: ["helm"] },
+        wash: "violet",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

@@ -100,7 +100,7 @@ export const RELEASES: readonly Release[] = [
     features: [
       {
         title: "Captain builds",
-        body: "Click a player and choose This battle to see their captain’s skills, with enemies shown once they have been spotted.",
+        body: "Click a player on your team and choose This battle to see their captain’s skills.",
         hero: { kind: "glyphs", icons: ["helm"] },
         wash: "violet",
       },

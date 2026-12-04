@@ -24,7 +24,8 @@ pub const REPLAY_MISSING: &str = "Crowsnest could not find this battle’s repla
 pub const REPLAY_UNREADABLE: &str = "Crowsnest could not read this battle’s replay file.";
 pub const GAME_FILES_UNREADABLE: &str =
     "Crowsnest could not read the game files for this battle’s game version.";
-pub const ROSTER_NOT_WRITTEN: &str = "The game has not written this battle’s player list yet.";
+pub const ROSTER_NOT_WRITTEN: &str =
+    "The game has not written this battle’s player list yet. Open this tab again in a moment.";
 
 const REPLAY_READ_LIMIT: u64 = 64 << 20;
 const VEHICLE_ENTITY: &str = "Vehicle";
@@ -311,6 +312,7 @@ fn builds_in(
         .collect();
     players
         .iter()
+        .filter(|player| player.relation.is_friendly())
         .map(|player| {
             let seats = players
                 .iter()
@@ -340,7 +342,6 @@ fn build_of(player: &Player, entry: &RawPlayer, vehicles: &Vehicles) -> CaptainB
     let matched: Vec<&Vehicle> = ids.iter().filter_map(|id| vehicles.get(id)).collect();
     match matched.as_slice() {
         [vehicle] => learned_by(player, vehicle),
-        [] if !player.relation.is_friendly() => CaptainBuild::NotSpotted,
         _ => CaptainBuild::Unknown,
     }
 }
@@ -572,9 +573,9 @@ mod tests {
     fn each_player_gets_the_skills_of_the_vehicle_their_roster_entry_names() {
         let players = [
             player("Rook", Relation::Me, ShipClass::Cruiser),
-            player("King", Relation::Enemy, ShipClass::Cruiser),
+            player("Knight", Relation::Ally, ShipClass::Cruiser),
         ];
-        let roster = [seated("Rook", 500_101), seated("King", 500_202)];
+        let roster = [seated("Rook", 500_101), seated("Knight", 500_202)];
         let sighted = vehicles(&[
             (500_101, vehicle_with(CRUISER_BUILD)),
             (500_202, vehicle_with([&[], &[], &[4, 6], &[], &[], &[]])),
@@ -583,7 +584,7 @@ mod tests {
             read(&roster, &sighted, &players),
             builds(&[
                 ("Rook", learned(&[3, 8, 12, 17, 23, 25, 27, 47])),
-                ("King", learned(&[4, 6])),
+                ("Knight", learned(&[4, 6])),
             ])
         );
     }
@@ -629,11 +630,24 @@ mod tests {
     }
 
     #[test]
-    fn an_enemy_whose_vehicle_was_never_created_reads_as_not_spotted() {
-        let players = [player("King", Relation::Enemy, ShipClass::Destroyer)];
+    fn an_enemy_captain_is_never_reported_even_once_its_ship_has_been_seen() {
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("King", Relation::Enemy, ShipClass::Cruiser),
+            player("Queen", Relation::Enemy, ShipClass::Destroyer),
+        ];
+        let roster = [
+            seated("Rook", 500_101),
+            seated("King", 500_202),
+            seated("Queen", 500_203),
+        ];
+        let sighted = vehicles(&[
+            (500_101, vehicle_with(CRUISER_BUILD)),
+            (500_202, vehicle_with(CRUISER_BUILD)),
+        ]);
         assert_eq!(
-            read(&[seated("King", 500_202)], &Vehicles::new(), &players),
-            builds(&[("King", CaptainBuild::NotSpotted)])
+            read(&roster, &sighted, &players),
+            builds(&[("Rook", learned(&[3, 8, 12, 17, 23, 25, 27, 47]))])
         );
     }
 
@@ -648,19 +662,19 @@ mod tests {
 
     #[test]
     fn a_player_missing_from_the_roster_reads_as_unknown() {
-        let players = [player("King", Relation::Enemy, ShipClass::Cruiser)];
+        let players = [player("Knight", Relation::Ally, ShipClass::Cruiser)];
         let sighted = vehicles(&[(500_202, vehicle_with(CRUISER_BUILD))]);
         assert_eq!(
             read(&[seated("Stranger", 500_202)], &sighted, &players),
-            builds(&[("King", CaptainBuild::Unknown)])
+            builds(&[("Knight", CaptainBuild::Unknown)])
         );
     }
 
     #[test]
     fn players_sharing_a_name_read_as_unknown() {
         let players = [
-            player(":Pohl:", Relation::Enemy, ShipClass::Cruiser),
-            player(":Pohl:", Relation::Enemy, ShipClass::Cruiser),
+            player(":Pohl:", Relation::Ally, ShipClass::Cruiser),
+            player(":Pohl:", Relation::Ally, ShipClass::Cruiser),
         ];
         let sighted = vehicles(&[(500_202, vehicle_with(CRUISER_BUILD))]);
         assert_eq!(

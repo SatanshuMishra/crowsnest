@@ -6,9 +6,9 @@ import {
   captainView,
   gridColumns,
   gridFor,
-  keepPolling,
   learnedSkills,
   pointsSpent,
+  showsCaptainBuild,
   skillInitials,
   skillLabel,
   skillRows,
@@ -115,7 +115,7 @@ describe("buildFor", () => {
   });
 
   it("ignores a report from another battle", () => {
-    expect(buildFor(report({ Kestrel_7: { kind: "notSpotted" } }), "battle-2", "Kestrel_7")).toBeNull();
+    expect(buildFor(report({ Kestrel_7: { kind: "learned", skills: [3] } }), "battle-2", "Kestrel_7")).toBeNull();
   });
 
   it("treats a player the report does not name as unmatched", () => {
@@ -124,18 +124,16 @@ describe("buildFor", () => {
   });
 });
 
-describe("keepPolling", () => {
-  it("polls until the build is learned", () => {
-    expect(keepPolling(null)).toBe(true);
-    expect(keepPolling({ kind: "notSpotted" })).toBe(true);
-    expect(keepPolling({ kind: "unknown" })).toBe(true);
-    expect(keepPolling({ kind: "learned", skills: [] })).toBe(false);
+describe("showsCaptainBuild", () => {
+  it("shows the captain build of you and your teammates, never of an enemy", () => {
+    expect(showsCaptainBuild("me")).toBe(true);
+    expect(showsCaptainBuild("ally")).toBe(true);
+    expect(showsCaptainBuild("enemy")).toBe(false);
   });
 });
 
 describe("captainView", () => {
   it("passes on a build with no skills to show", () => {
-    expect(captainView({ kind: "notSpotted" }, "cruiser", null)).toEqual({ kind: "notSpotted" });
     expect(captainView({ kind: "unknown" }, "cruiser", null)).toEqual({ kind: "unknown" });
   });
 

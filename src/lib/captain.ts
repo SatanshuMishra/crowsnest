@@ -1,8 +1,7 @@
-import type { CaptainBuild, CaptainReport, ShipClass, SkillCatalog, SkillGrid, SkillSlot } from "./types";
+import type { CaptainBuild, CaptainReport, Relation, ShipClass, SkillCatalog, SkillGrid, SkillSlot } from "./types";
 
 export const MAX_POINTS = 21;
 export const SKILL_COSTS: readonly number[] = [1, 2, 3, 4];
-export const REPORT_POLL_MS = 5_000;
 
 export interface SkillRow {
   cost: number;
@@ -12,7 +11,6 @@ export interface SkillRow {
 export type CaptainView =
   | { kind: "loading" }
   | { kind: "failed"; reason: string }
-  | { kind: "notSpotted" }
   | { kind: "unknown" }
   | { kind: "noGrid" }
   | { kind: "learned"; grid: SkillGrid; learned: SkillSlot[] };
@@ -54,8 +52,8 @@ export function buildFor(report: CaptainReport, battleId: string, playerName: st
   return Object.hasOwn(report.players, playerName) ? (report.players[playerName] ?? UNMATCHED) : UNMATCHED;
 }
 
-export function keepPolling(build: CaptainBuild | null): boolean {
-  return build?.kind !== "learned";
+export function showsCaptainBuild(relation: Relation): boolean {
+  return relation !== "enemy";
 }
 
 export function captainView(build: CaptainBuild, shipClass: ShipClass, catalog: SkillCatalog | null): CaptainView {

@@ -11,6 +11,7 @@
   import IconButton from "../ui/IconButton.svelte";
   import CaptainBuild from "./CaptainBuild.svelte";
   import PlayerStatistics from "./PlayerStatistics.svelte";
+  import { showsCaptainBuild } from "../../lib/captain";
   import { MISSING, RANDOM_SOURCE, romanNumeral, shipClassBadge } from "../../lib/format";
   import { playerLinks } from "../../lib/links";
   import type { Player, Region, Relation, Settings, StatSource } from "../../lib/types";
@@ -61,6 +62,7 @@
   };
 
   const stats = $derived(player?.stats ?? null);
+  const tabbed = $derived(player !== null && showsCaptainBuild(player.relation));
   const badge = $derived(player?.ship ? shipClassBadge(player.ship.class) : null);
   const links = $derived(player ? playerLinks(region, player.stats, player.name) : []);
 
@@ -162,49 +164,53 @@
           <IconButton icon="close" label="Close player details" autofocus onclick={close} />
         </header>
 
-        <div class="tabs" role="tablist" aria-label="Player details" bind:this={tablist}>
-          {#each TABS as item (item.id)}
-            <button
-              type="button"
-              role="tab"
-              id="{id}-tab-{item.id}"
-              data-tab={item.id}
-              aria-selected={tab === item.id}
-              aria-controls="{id}-panel-{item.id}"
-              tabindex={tab === item.id ? 0 : -1}
-              onclick={() => choose(item.id)}
-              onkeydown={onTabKeydown}
-            >
-              <span class="tab-label" data-label={item.name}>{item.name}</span>
-            </button>
-          {/each}
-        </div>
+        {#if tabbed}
+          <div class="tabs" role="tablist" aria-label="Player details" bind:this={tablist}>
+            {#each TABS as item (item.id)}
+              <button
+                type="button"
+                role="tab"
+                id="{id}-tab-{item.id}"
+                data-tab={item.id}
+                aria-selected={tab === item.id}
+                aria-controls="{id}-panel-{item.id}"
+                tabindex={tab === item.id ? 0 : -1}
+                onclick={() => choose(item.id)}
+                onkeydown={onTabKeydown}
+              >
+                <span class="tab-label" data-label={item.name}>{item.name}</span>
+              </button>
+            {/each}
+          </div>
 
-        <div
-          class="tabpanel"
-          role="tabpanel"
-          id="{id}-panel-statistics"
-          aria-labelledby="{id}-tab-statistics"
-          tabindex="0"
-          hidden={tab !== "statistics"}
-        >
-          {#if tab === "statistics"}
-            <PlayerStatistics {player} {settings} {source} {playing} />
-          {/if}
-        </div>
+          <div
+            class="tabpanel"
+            role="tabpanel"
+            id="{id}-panel-statistics"
+            aria-labelledby="{id}-tab-statistics"
+            tabindex="0"
+            hidden={tab !== "statistics"}
+          >
+            {#if tab === "statistics"}
+              <PlayerStatistics {player} {settings} {source} {playing} />
+            {/if}
+          </div>
 
-        <div
-          class="tabpanel"
-          role="tabpanel"
-          id="{id}-panel-battle"
-          aria-labelledby="{id}-tab-battle"
-          tabindex="0"
-          hidden={tab !== "battle"}
-        >
-          {#if tab === "battle"}
-            <CaptainBuild {player} {battleId} active={requested !== null} />
-          {/if}
-        </div>
+          <div
+            class="tabpanel"
+            role="tabpanel"
+            id="{id}-panel-battle"
+            aria-labelledby="{id}-tab-battle"
+            tabindex="0"
+            hidden={tab !== "battle"}
+          >
+            {#if tab === "battle"}
+              <CaptainBuild {player} {battleId} active={requested !== null} />
+            {/if}
+          </div>
+        {:else}
+          <PlayerStatistics {player} {settings} {source} {playing} />
+        {/if}
 
         {#if links.length > 0}
           <section class="links" aria-labelledby="{id}-links">

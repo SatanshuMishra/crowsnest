@@ -135,7 +135,7 @@ export interface SkillCatalog {
   grids: SkillGrid[];
 }
 
-export type CaptainBuild = { kind: "learned"; skills: number[] } | { kind: "notSpotted" } | { kind: "unknown" };
+export type CaptainBuild = { kind: "learned"; skills: number[] } | { kind: "unknown" };
 
 export interface CaptainReport {
   battleId: string;

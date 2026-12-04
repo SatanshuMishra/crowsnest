@@ -416,7 +416,6 @@ pub struct SkillCatalog {
 )]
 pub enum CaptainBuild {
     Learned { skills: Vec<u8> },
-    NotSpotted,
     Unknown,
 }
 
@@ -562,7 +561,6 @@ mod tests {
                     "Rook".to_owned(),
                     CaptainBuild::Learned { skills: vec![3, 8] },
                 ),
-                ("King".to_owned(), CaptainBuild::NotSpotted),
                 ("Pawn".to_owned(), CaptainBuild::Unknown),
             ]),
         };
@@ -573,7 +571,6 @@ mod tests {
                 "build": 13_699_633,
                 "players": {
                     "Rook": { "kind": "learned", "skills": [3, 8] },
-                    "King": { "kind": "notSpotted" },
                     "Pawn": { "kind": "unknown" }
                 }
             })

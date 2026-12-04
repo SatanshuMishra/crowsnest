@@ -1,32 +1,49 @@
 <script lang="ts" module>
   import { backend } from "../../lib/backend";
-  import { cacheByKey } from "../../lib/captain";
+  import { buildFor, cacheByKey, captainView, type CaptainView } from "../../lib/captain";
+  import type { CaptainReport, ShipClass } from "../../lib/types";
 
   const loadCatalog = cacheByKey((build: number) => backend.skillCatalog(build));
+
+  async function readCaptain(battleId: string, playerName: string, shipClass: ShipClass): Promise<CaptainView | null> {
+    let report: CaptainReport;
+    try {
+      report = await backend.captainReport();
+    } catch (error) {
+      return { kind: "failed", reason: String(error) };
+    }
+    const build = buildFor(report, battleId, playerName);
+    if (!build) {
+      return null;
+    }
+    if (build.kind !== "learned") {
+      return captainView(build, shipClass, null);
+    }
+    try {
+      return captainView(build, shipClass, await loadCatalog(report.build));
+    } catch (error) {
+      return { kind: "failed", reason: String(error) };
+    }
+  }
 </script>
 
 <script lang="ts">
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import {
-    buildFor,
-    captainView,
     gridColumns,
-    keepPolling,
     LOADING_VIEW,
     pointsLabel,
     pointsSpent,
-    REPORT_POLL_MS,
     SKILL_COSTS,
     skillInitials,
     skillLabel,
     skillRows,
     skillTitle,
     spentLabel,
-    type CaptainView,
   } from "../../lib/captain";
   import { shipClassBadge } from "../../lib/format";
-  import type { CaptainReport, Player, ShipClass } from "../../lib/types";
+  import type { Player } from "../../lib/types";
 
   interface Props {
     player: Player;
@@ -37,11 +54,6 @@
   interface Shown {
     key: string;
     view: CaptainView;
-  }
-
-  interface Outcome {
-    view: CaptainView | null;
-    again: boolean;
   }
 
   let { player, battleId, active }: Props = $props();
@@ -76,47 +88,13 @@
       return;
     }
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    async function read(): Promise<Outcome> {
-      let report: CaptainReport;
-      try {
-        report = await backend.captainReport();
-      } catch (error) {
-        return { view: { kind: "failed", reason: String(error) }, again: true };
+    void readCaptain(battle, playerName, playerClass).then((read) => {
+      if (!stopped && read) {
+        shown = { key: current, view: read };
       }
-      const build = buildFor(report, battle, playerName);
-      if (!build) {
-        return { view: null, again: true };
-      }
-      if (build.kind !== "learned") {
-        return { view: captainView(build, playerClass, null), again: keepPolling(build) };
-      }
-      try {
-        const catalog = await loadCatalog(report.build);
-        return { view: captainView(build, playerClass, catalog), again: false };
-      } catch (error) {
-        return { view: { kind: "failed", reason: String(error) }, again: false };
-      }
-    }
-
-    async function poll(): Promise<void> {
-      const outcome = await read();
-      if (stopped) {
-        return;
-      }
-      if (outcome.view) {
-        shown = { key: current, view: outcome.view };
-      }
-      if (outcome.again) {
-        timer = setTimeout(poll, REPORT_POLL_MS);
-      }
-    }
-
-    void poll();
+    });
     return () => {
       stopped = true;
-      clearTimeout(timer);
     };
   });
 </script>
@@ -136,8 +114,6 @@
       </p>
     {:else if view.kind === "learned"}
       <p class="state">This captain has no {className.toLowerCase()} skills yet.</p>
-    {:else if view.kind === "notSpotted"}
-      <p class="state">This ship has not been spotted yet. Its captain’s skills show here once it is.</p>
     {:else if view.kind === "unknown"}
       <p class="state">Crowsnest could not find this captain in the battle’s replay.</p>
     {:else if view.kind === "noGrid"}
@@ -204,7 +180,7 @@
       {/each}
     </ul>
 
-    <p class="note">Read from the game’s replay of this battle. Enemy captains show once their ship is spotted.</p>
+    <p class="note">Read from the game’s replay of this battle. Captain skills are shown for your own team only.</p>
   {/if}
 </div>
 

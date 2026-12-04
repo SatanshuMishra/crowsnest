@@ -486,9 +486,27 @@ pub struct SkillImpact {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LoadoutItem {
+    pub key: String,
+    pub name: String,
+    pub effects: Vec<String>,
+    pub lines: Vec<ImpactLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShipLoadout {
+    pub skills: Vec<SkillImpact>,
+    pub upgrades: Vec<Option<LoadoutItem>>,
+    pub signals: Vec<LoadoutItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptainImpacts {
     pub battle_id: String,
-    pub players: BTreeMap<String, Vec<SkillImpact>>,
+    pub players: BTreeMap<String, ShipLoadout>,
+    pub icons: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -642,24 +660,20 @@ mod tests {
     }
 
     #[test]
-    fn skill_impacts_name_their_unit_effect_and_condition_in_camel_case_on_the_wire() {
+    fn ship_loadouts_name_their_slots_units_effects_and_conditions_in_camel_case_on_the_wire() {
+        let detection = ImpactLine {
+            label: "Detection by sea".into(),
+            before: 12.9,
+            after: 11.61,
+            unit: ImpactUnit::Kilometres,
+            effect: ImpactEffect::Better,
+        };
         let impacts = CaptainImpacts {
             battle_id: "2026-12-03T18:15:25|spaces/20_NE_two_brothers|Rook".into(),
             players: BTreeMap::from([(
                 "Rook".to_owned(),
-                vec![
-                    SkillImpact {
-                        id: 12,
-                        lines: vec![ImpactLine {
-                            label: "Detection by sea".into(),
-                            before: 12.7,
-                            after: 11.43,
-                            unit: ImpactUnit::Kilometres,
-                            effect: ImpactEffect::Better,
-                        }],
-                        condition: None,
-                    },
-                    SkillImpact {
+                ShipLoadout {
+                    skills: vec![SkillImpact {
                         id: 25,
                         lines: vec![ImpactLine {
                             label: "Main battery traverse".into(),
@@ -669,8 +683,27 @@ mod tests {
                             effect: ImpactEffect::Better,
                         }],
                         condition: Some(SkillCondition::EnemyNearby),
-                    },
-                ],
+                    }],
+                    upgrades: vec![
+                        Some(LoadoutItem {
+                            key: "PCM027_ConcealmentMeasures_Mod_I".into(),
+                            name: "Concealment System Modification 1".into(),
+                            effects: vec!["-10% Ship detectability range".into()],
+                            lines: vec![detection],
+                        }),
+                        None,
+                    ],
+                    signals: vec![LoadoutItem {
+                        key: "PCEF008_IY_SignalFlag".into(),
+                        name: "India Yankee".into(),
+                        effects: vec!["-20% Fire extinguishing time".into()],
+                        lines: Vec::new(),
+                    }],
+                },
+            )]),
+            icons: BTreeMap::from([(
+                "PCEF008_IY_SignalFlag".to_owned(),
+                "data:image/png;base64,iVBORw0KGgo=".to_owned(),
             )]),
         };
         assert_eq!(
@@ -678,19 +711,8 @@ mod tests {
             serde_json::json!({
                 "battleId": "2026-12-03T18:15:25|spaces/20_NE_two_brothers|Rook",
                 "players": {
-                    "Rook": [
-                        {
-                            "id": 12,
-                            "lines": [{
-                                "label": "Detection by sea",
-                                "before": 12.7,
-                                "after": 11.43,
-                                "unit": "kilometres",
-                                "effect": "better"
-                            }],
-                            "condition": null
-                        },
-                        {
+                    "Rook": {
+                        "skills": [{
                             "id": 25,
                             "lines": [{
                                 "label": "Main battery traverse",
@@ -700,8 +722,32 @@ mod tests {
                                 "effect": "better"
                             }],
                             "condition": "enemyNearby"
-                        }
-                    ]
+                        }],
+                        "upgrades": [
+                            {
+                                "key": "PCM027_ConcealmentMeasures_Mod_I",
+                                "name": "Concealment System Modification 1",
+                                "effects": ["-10% Ship detectability range"],
+                                "lines": [{
+                                    "label": "Detection by sea",
+                                    "before": 12.9,
+                                    "after": 11.61,
+                                    "unit": "kilometres",
+                                    "effect": "better"
+                                }]
+                            },
+                            null
+                        ],
+                        "signals": [{
+                            "key": "PCEF008_IY_SignalFlag",
+                            "name": "India Yankee",
+                            "effects": ["-20% Fire extinguishing time"],
+                            "lines": []
+                        }]
+                    }
+                },
+                "icons": {
+                    "PCEF008_IY_SignalFlag": "data:image/png;base64,iVBORw0KGgo="
                 }
             })
         );

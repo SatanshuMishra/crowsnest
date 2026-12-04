@@ -3,11 +3,12 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::thread;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use regex::{Captures, Regex};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 use wowsunpack::data::Version;
 use wowsunpack::game_assets::GuiAsset;
 use wowsunpack::game_data::{load_game_resources, translations_path};
@@ -16,6 +17,7 @@ use wowsunpack::game_params::skill_grid_data::{GridSlot, skill_grid};
 use wowsunpack::game_params::types::{Crew, GameParamProvider, Species};
 use wowsunpack::vfs::VfsPath;
 
+use crate::arena::division::PARSER_STACK;
 use crate::model::{ShipClass, SkillCatalog, SkillGrid, SkillSlot};
 
 pub const SKILLS_UNAVAILABLE: &str =
@@ -43,8 +45,19 @@ static KEY_PLACEHOLDER: LazyLock<Option<Regex>> =
 
 type BuildError = Box<dyn std::error::Error + Send + Sync>;
 
+enum Outcome {
+    Built(SkillCatalog),
+    Failed,
+    NotAttempted,
+}
+
+struct Known {
+    build: u32,
+    catalog: Option<Arc<SkillCatalog>>,
+}
+
 #[derive(Default)]
-pub struct SkillCatalogs(Mutex<Option<Arc<SkillCatalog>>>);
+pub struct SkillCatalogs(Mutex<Option<Known>>);
 
 impl SkillCatalogs {
     pub async fn catalog(
@@ -55,22 +68,20 @@ impl SkillCatalogs {
         client_versions: &[String],
     ) -> Result<Arc<SkillCatalog>, &'static str> {
         let mut held = self.0.lock().await;
-        if let Some(catalog) = held.as_ref().filter(|catalog| catalog.build == build) {
-            return Ok(Arc::clone(catalog));
+        if let Some(known) = held.as_ref().filter(|known| known.build == build) {
+            return known.catalog.clone().ok_or(SKILLS_UNAVAILABLE);
         }
         let version = version_of_build(build, client_versions);
-        let cache_dir = cache_dir.to_path_buf();
-        let game_root = game_root.map(Path::to_path_buf);
-        let catalog = tokio::task::spawn_blocking(move || {
-            cached_or_built(&cache_dir, game_root.as_deref(), build, version)
-        })
-        .await
-        .ok()
-        .flatten()
-        .map(Arc::new)
-        .ok_or(SKILLS_UNAVAILABLE)?;
-        *held = Some(Arc::clone(&catalog));
-        Ok(catalog)
+        let catalog = match build_off_thread(cache_dir, game_root, build, version).await {
+            Outcome::NotAttempted => return Err(SKILLS_UNAVAILABLE),
+            Outcome::Failed => None,
+            Outcome::Built(catalog) => Some(Arc::new(catalog)),
+        };
+        *held = Some(Known {
+            build,
+            catalog: catalog.clone(),
+        });
+        catalog.ok_or(SKILLS_UNAVAILABLE)
     }
 
     pub async fn prepare(&self, cache_dir: &Path, game_root: &Path, client_version: &str) {
@@ -98,19 +109,51 @@ fn version_of_build(build: u32, client_versions: &[String]) -> Option<Version> {
         .find(|version| version.build_number() == Some(build))
 }
 
+async fn build_off_thread(
+    cache_dir: &Path,
+    game_root: Option<&Path>,
+    build: u32,
+    version: Option<Version>,
+) -> Outcome {
+    let cache_dir = cache_dir.to_path_buf();
+    let game_root = game_root.map(Path::to_path_buf);
+    let (sender, receiver) = oneshot::channel();
+    let spawned = thread::Builder::new()
+        .name("skill catalog".into())
+        .stack_size(PARSER_STACK)
+        .spawn(move || {
+            sender.send(cached_or_built(
+                &cache_dir,
+                game_root.as_deref(),
+                build,
+                version,
+            ))
+        });
+    if spawned.is_err() {
+        return Outcome::NotAttempted;
+    }
+    receiver.await.unwrap_or(Outcome::Failed)
+}
+
 fn cached_or_built(
     cache_dir: &Path,
     game_root: Option<&Path>,
     build: u32,
     version: Option<Version>,
-) -> Option<SkillCatalog> {
-    read_cached(cache_dir, build).or_else(|| {
-        let catalog = build_catalog(game_root?, &version?)?;
-        if let Err(error) = write_cached(cache_dir, &catalog) {
-            log::warn!("could not save the captain skills for later: {error}");
-        }
-        Some(catalog)
-    })
+) -> Outcome {
+    if let Some(catalog) = read_cached(cache_dir, build) {
+        return Outcome::Built(catalog);
+    }
+    let (Some(game_root), Some(version)) = (game_root, version) else {
+        return Outcome::NotAttempted;
+    };
+    let Some(catalog) = build_catalog(game_root, &version) else {
+        return Outcome::Failed;
+    };
+    if let Err(error) = write_cached(cache_dir, &catalog) {
+        log::warn!("could not save the captain skills for later: {error}");
+    }
+    Outcome::Built(catalog)
 }
 
 fn build_catalog(game_root: &Path, version: &Version) -> Option<SkillCatalog> {
@@ -323,6 +366,34 @@ mod tests {
             .catalog(dir.path(), None, BUILD, &[])
             .await;
         assert_eq!(served.err(), Some(SKILLS_UNAVAILABLE));
+    }
+
+    #[tokio::test]
+    async fn a_build_whose_game_files_could_not_be_read_is_not_read_again() {
+        let cache = tempfile::tempdir().unwrap();
+        let game = tempfile::tempdir().unwrap();
+        let versions = ["15,11,0,13699633".to_owned()];
+        let catalogs = SkillCatalogs::default();
+        let first = catalogs
+            .catalog(cache.path(), Some(game.path()), BUILD, &versions)
+            .await;
+        assert_eq!(first.err(), Some(SKILLS_UNAVAILABLE));
+        write_cached(cache.path(), &catalog(BUILD)).unwrap();
+        let again = catalogs
+            .catalog(cache.path(), Some(game.path()), BUILD, &versions)
+            .await;
+        assert_eq!(again.err(), Some(SKILLS_UNAVAILABLE));
+    }
+
+    #[tokio::test]
+    async fn a_build_requested_before_its_game_files_are_known_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalogs = SkillCatalogs::default();
+        let first = catalogs.catalog(dir.path(), None, BUILD, &[]).await;
+        assert_eq!(first.err(), Some(SKILLS_UNAVAILABLE));
+        write_cached(dir.path(), &catalog(BUILD)).unwrap();
+        let again = catalogs.catalog(dir.path(), None, BUILD, &[]).await;
+        assert_eq!(again.as_deref(), Ok(&catalog(BUILD)));
     }
 
     #[test]

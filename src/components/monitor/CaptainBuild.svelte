@@ -26,7 +26,7 @@
     type CaptainView,
   } from "../../lib/captain";
   import { shipClassBadge } from "../../lib/format";
-  import type { Player, ShipClass } from "../../lib/types";
+  import type { CaptainReport, Player, ShipClass } from "../../lib/types";
 
   interface Props {
     player: Player;
@@ -79,16 +79,24 @@
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     async function read(): Promise<Outcome> {
+      let report: CaptainReport;
       try {
-        const report = await backend.captainReport();
-        const build = buildFor(report, battle, playerName);
-        if (!build) {
-          return { view: null, again: true };
-        }
-        const catalog = build.kind === "learned" ? await loadCatalog(report.build) : null;
-        return { view: captainView(build, playerClass, catalog), again: keepPolling(build) };
+        report = await backend.captainReport();
       } catch (error) {
         return { view: { kind: "failed", reason: String(error) }, again: true };
+      }
+      const build = buildFor(report, battle, playerName);
+      if (!build) {
+        return { view: null, again: true };
+      }
+      if (build.kind !== "learned") {
+        return { view: captainView(build, playerClass, null), again: keepPolling(build) };
+      }
+      try {
+        const catalog = await loadCatalog(report.build);
+        return { view: captainView(build, playerClass, catalog), again: false };
+      } catch (error) {
+        return { view: { kind: "failed", reason: String(error) }, again: false };
       }
     }
 

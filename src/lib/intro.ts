@@ -82,6 +82,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 4,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Division letters",
+        body: "Every division in a battle now has a letter of its own, so allies and enemies never share one.",
+        hero: { kind: "glyphs", icons: ["users"] },
+        wash: "amber",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

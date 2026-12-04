@@ -32,6 +32,7 @@ const EVERY_RELEASE = [
   "Keep on top",
   "Stats by mode",
   "Account rating",
+  "Division letters",
   "step 1",
   "step 2",
   "step 3",
@@ -55,7 +56,11 @@ describe("onboardingPages", () => {
   });
 
   it("shows someone who saw release 2 the account rating page alone", () => {
-    expect(titles(onboardingPages("release", 2))).toEqual(["Account rating"]);
+    expect(titles(onboardingPages("release", 2, RELEASES.slice(0, 3)))).toEqual(["Account rating"]);
+  });
+
+  it("shows someone who saw release 3 the division letters page alone", () => {
+    expect(titles(onboardingPages("release", 3))).toEqual(["Division letters"]);
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {
@@ -73,6 +78,7 @@ describe("onboardingPages", () => {
       "Keep on top",
       "Stats by mode",
       "Account rating",
+      "Division letters",
       "Division marks",
       "step 1",
       "step 2",

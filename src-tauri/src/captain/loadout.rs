@@ -356,8 +356,10 @@ fn ids_of(ids: impl IntoIterator<Item = u64>) -> Vec<u64> {
 
 fn slotted_modernizations(blob: &[u8], version: &Version) -> Option<Vec<u64>> {
     let words: Vec<u32> = blob
-        .chunks_exact(4)
-        .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
         .collect();
     let unit_count = usize::try_from(*words.get(SHIP_CONFIG_HEADER_WORDS)?).ok()?;
     let spacer = usize::from(version.is_at_least(&UNIT_SPACER_SINCE));

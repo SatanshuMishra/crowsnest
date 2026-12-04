@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -114,8 +114,8 @@ struct Sides {
 
 struct Computed {
     battle_id: String,
-    covered: BTreeSet<String>,
-    outcome: Result<CaptainImpacts, &'static str>,
+    builds: BTreeMap<String, ShipBuild>,
+    impacts: CaptainImpacts,
 }
 
 #[derive(Default)]
@@ -142,23 +142,28 @@ impl SkillImpacts {
     {
         let mut held = self.0.lock().await;
         if let Some(known) = held.as_ref().filter(|known| covers(known, &builds)) {
-            return known.outcome.clone();
+            return Ok(known.impacts.clone());
         }
         let battle_id = builds.battle_id.clone();
-        let covered = builds.ships.keys().cloned().collect();
+        let ships = builds.ships.clone();
         let outcome = compute(builds).await;
-        *held = Some(Computed {
-            battle_id,
-            covered,
-            outcome: outcome.clone(),
-        });
+        if let Ok(impacts) = &outcome {
+            *held = Some(Computed {
+                battle_id,
+                builds: ships,
+                impacts: impacts.clone(),
+            });
+        }
         outcome
     }
 }
 
 fn covers(known: &Computed, builds: &AlliedBuilds) -> bool {
     known.battle_id == builds.battle_id
-        && builds.ships.keys().all(|name| known.covered.contains(name))
+        && builds
+            .ships
+            .iter()
+            .all(|(name, build)| known.builds.get(name) == Some(build))
 }
 
 async fn compute_off_thread(
@@ -770,6 +775,7 @@ fn spec_of(stat: TtxStat) -> StatSpec {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::atomic::{self, AtomicUsize};
 
     use wowsunpack::game_params::ttx::components::{EngineComponentStats, HullComponentStats};
@@ -1288,6 +1294,54 @@ mod tests {
             fewer.players.into_keys().collect::<Vec<_>>(),
             named(&["Knight", "Rook"])
         );
+    }
+
+    #[tokio::test]
+    async fn a_changed_build_for_a_known_ally_is_worked_out_again() {
+        let computes = AtomicUsize::new(0);
+        let impacts = SkillImpacts::default();
+        let first = builds(BATTLE_ID, &["Rook"]);
+        let relearned = AlliedBuilds {
+            ships: first
+                .ships
+                .iter()
+                .map(|(name, build)| {
+                    let changed = ShipBuild {
+                        skills: vec![2, 5],
+                        ..build.clone()
+                    };
+                    (name.clone(), changed)
+                })
+                .collect(),
+            ..first.clone()
+        };
+        for asked in [first.clone(), relearned.clone(), relearned] {
+            impacts
+                .cached_or(asked, |builds| worked_out(builds, &computes))
+                .await
+                .unwrap();
+        }
+        assert_eq!(computes.load(atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_computation_is_tried_again_on_the_next_request() {
+        let computes = AtomicUsize::new(0);
+        let impacts = SkillImpacts::default();
+        let failed = impacts
+            .cached_or(builds(BATTLE_ID, &["Rook"]), |_| async {
+                computes.fetch_add(1, atomic::Ordering::SeqCst);
+                Err(IMPACTS_UNAVAILABLE)
+            })
+            .await;
+        assert_eq!(failed.err(), Some(IMPACTS_UNAVAILABLE));
+        let retried = impacts
+            .cached_or(builds(BATTLE_ID, &["Rook"]), |builds| {
+                worked_out(builds, &computes)
+            })
+            .await;
+        assert!(retried.is_ok());
+        assert_eq!(computes.load(atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

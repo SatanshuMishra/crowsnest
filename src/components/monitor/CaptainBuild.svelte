@@ -34,11 +34,11 @@
     }
   }
 
-  async function readImpacts(battleId: string, playerName: string): Promise<ImpactsById> {
+  async function readImpacts(battleId: string, playerName: string): Promise<ImpactsById | null> {
     try {
       return impactsFor(await backend.captainImpacts(), battleId, playerName);
     } catch {
-      return NO_IMPACTS;
+      return null;
     }
   }
 </script>
@@ -105,6 +105,7 @@
   let focused = $state<number | null>(null);
   let pinned = $state.raw<TileRef | null>(null);
   let open = $state.raw<OpenTile | null>(null);
+  let hovered: number | null = null;
 
   const view = $derived(shown?.key === key ? shown.view : LOADING_VIEW);
   const impacts = $derived(shownImpacts?.key === key ? shownImpacts.impacts : NO_IMPACTS);
@@ -119,7 +120,7 @@
   const card = $derived.by(() => {
     const current = open?.key === key ? open : null;
     const skill = current ? learned?.grid.skills.find((candidate) => candidate.id === current.id) : undefined;
-    return current && skill ? { skill, tile: current.tile, pinned: pinnedId === skill.id } : null;
+    return current && skill ? { skill, tile: current.tile } : null;
   });
 
   $effect(() => {
@@ -156,7 +157,7 @@
     }
     let stopped = false;
     void readImpacts(battle, playerName).then((read) => {
-      if (!stopped) {
+      if (!stopped && read) {
         shownImpacts = { key: current, impacts: read };
       }
     });
@@ -175,11 +176,22 @@
   }
 
   function restore() {
-    if (pinnedId === null) {
+    const holder = hovered ?? pinnedId ?? (grid?.contains(document.activeElement) ? focused : null);
+    if (holder === null) {
       open = null;
     } else {
-      show(pinnedId);
+      show(holder);
     }
+  }
+
+  function onTilePointerEnter(skillId: number) {
+    hovered = skillId;
+    show(skillId);
+  }
+
+  function onGridPointerLeave() {
+    hovered = null;
+    restore();
   }
 
   function dismiss() {
@@ -221,9 +233,7 @@
   }
 
   function onWindowClick(event: MouseEvent) {
-    const target = event.target as Node | null;
-    const inside = grid?.contains(target) || document.getElementById(cardId)?.contains(target);
-    if (card && !inside) {
+    if (card && !grid?.contains(event.target as Node | null)) {
       dismiss();
     }
   }
@@ -278,7 +288,7 @@
       aria-labelledby="{id}-caption"
       style:--columns={columns}
       bind:this={grid}
-      onpointerleave={restore}
+      onpointerleave={onGridPointerLeave}
       onfocusout={onGridFocusout}
     >
       {#each rows as row (row.cost)}
@@ -298,7 +308,7 @@
                 tabindex={skill.id === stop ? 0 : -1}
                 aria-label={skillLabel(skill, isLearned)}
                 aria-describedby={isOpen ? cardId : undefined}
-                onpointerenter={() => show(skill.id)}
+                onpointerenter={() => onTilePointerEnter(skill.id)}
                 onfocus={() => onTileFocus(skill.id)}
                 onclick={() => toggle(skill.id)}
                 onkeydown={(event) => onTileKeydown(event, skill)}
@@ -322,7 +332,6 @@
         learned={learnedIds.has(card.skill.id)}
         impact={impacts.get(card.skill.id) ?? null}
         anchor={card.tile}
-        pinned={card.pinned}
       />
     {/if}
   {/if}

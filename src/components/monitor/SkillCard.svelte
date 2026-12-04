@@ -18,10 +18,9 @@
     learned: boolean;
     impact: SkillImpact | null;
     anchor: HTMLElement;
-    pinned: boolean;
   }
 
-  let { id, skill, learned, impact, anchor, pinned }: Props = $props();
+  let { id, skill, learned, impact, anchor }: Props = $props();
 
   const CARD_GAP = 8;
 
@@ -55,7 +54,7 @@
   }
 </script>
 
-<div class="card" class:pinned {id} role="tooltip" {@attach placedBy(anchor)}>
+<div class="card" {id} role="tooltip" {@attach placedBy(anchor)}>
   <div class="head">
     <p class="name">{skill.name}</p>
     <span class="cost num">{pointsLabel(skill.cost)}</span>
@@ -99,10 +98,6 @@
     box-shadow: var(--shadow-pop);
     pointer-events: none;
     animation: card-in var(--duration-fast) var(--ease-out);
-  }
-
-  .card.pinned {
-    pointer-events: auto;
   }
 
   @keyframes card-in {

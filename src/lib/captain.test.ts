@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_POINTS,
-  NO_IMPACTS,
   buildFor,
   cacheByKey,
   captainView,
@@ -229,14 +228,18 @@ function impacts(players: CaptainImpacts["players"]): CaptainImpacts {
 describe("impactsFor", () => {
   it("lists the impacts of the player shown by skill id", () => {
     const byId = impactsFor(impacts({ Kestrel_7: [BRISK] }), "battle-1", "Kestrel_7");
-    expect(byId.get(13)).toBe(BRISK);
-    expect(byId.size).toBe(1);
+    expect(byId?.get(13)).toBe(BRISK);
+    expect(byId?.size).toBe(1);
   });
 
-  it("has none for another battle or a player the report leaves out", () => {
-    expect(impactsFor(impacts({ Kestrel_7: [BRISK] }), "battle-2", "Kestrel_7")).toBe(NO_IMPACTS);
-    expect(impactsFor(impacts({}), "battle-1", "Kestrel_7")).toBe(NO_IMPACTS);
-    expect(impactsFor(impacts({}), "battle-1", "constructor")).toBe(NO_IMPACTS);
+  it("has nothing to keep for another battle or a player the report leaves out, so the next opening reads again", () => {
+    expect(impactsFor(impacts({ Kestrel_7: [BRISK] }), "battle-2", "Kestrel_7")).toBeNull();
+    expect(impactsFor(impacts({}), "battle-1", "Kestrel_7")).toBeNull();
+    expect(impactsFor(impacts({}), "battle-1", "constructor")).toBeNull();
+  });
+
+  it("keeps an empty list for a player the report lists with no impacts", () => {
+    expect(impactsFor(impacts({ Kestrel_7: [] }), "battle-1", "Kestrel_7")?.size).toBe(0);
   });
 });
 
@@ -282,6 +285,13 @@ describe("formatImpact", () => {
 
   it("shows a value it cannot read as missing", () => {
     expect(formatImpact(Number.NaN, "kilometres")).toBe(MISSING);
+  });
+
+  it("never shows a value that rounds to zero as negative", () => {
+    expect(formatImpact(-0.04, "percent")).toBe("0.0%");
+    expect(formatImpact(-0.04, "kilometres")).toBe("0.0 km");
+    expect(formatImpact(-0.04, "seconds")).toBe("0.0 s");
+    expect(formatImpact(-0.4, "count")).toBe(formatImpact(0, "count"));
   });
 });
 
@@ -382,7 +392,7 @@ describe("cardTop", () => {
     expect(cardTop({ top: 500, bottom: 540 }, area, 200, 8)).toBe(292);
   });
 
-  it("keeps a flipped card inside the top of the area", () => {
-    expect(cardTop({ top: 150, bottom: 190 }, { top: 52, bottom: 300 }, 200, 8)).toBe(60);
+  it("puts a card that fits neither side below the tile, never over it", () => {
+    expect(cardTop({ top: 150, bottom: 190 }, { top: 52, bottom: 300 }, 200, 8)).toBe(198);
   });
 });

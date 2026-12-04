@@ -126,9 +126,9 @@ export type ImpactsById = ReadonlyMap<number, SkillImpact>;
 
 export const NO_IMPACTS: ImpactsById = new Map();
 
-export function impactsFor(impacts: CaptainImpacts, battleId: string, playerName: string): ImpactsById {
+export function impactsFor(impacts: CaptainImpacts, battleId: string, playerName: string): ImpactsById | null {
   if (impacts.battleId !== battleId || !Object.hasOwn(impacts.players, playerName)) {
-    return NO_IMPACTS;
+    return null;
   }
   return new Map((impacts.players[playerName] ?? []).map((impact) => [impact.id, impact]));
 }
@@ -153,9 +153,14 @@ export function conditionSentence(condition: SkillCondition): string {
 const PERCENT_DECIMALS_BELOW = 10;
 const PLAIN_GROUPED_FROM = 100;
 
+function fixed(value: number, digits: number): string {
+  const text = value.toFixed(digits);
+  return Number(text) === 0 ? (0).toFixed(digits) : text;
+}
+
 function formatPercent(value: number): string {
   const tenths = Number(value.toFixed(1));
-  return Math.abs(tenths) < PERCENT_DECIMALS_BELOW ? `${value.toFixed(1)}%` : `${Math.round(value)}%`;
+  return Math.abs(tenths) < PERCENT_DECIMALS_BELOW ? `${fixed(value, 1)}%` : `${fixed(value, 0)}%`;
 }
 
 function formatPlain(value: number): string {
@@ -163,12 +168,12 @@ function formatPlain(value: number): string {
 }
 
 const UNIT_FORMATS: Record<ImpactUnit, (value: number) => string> = {
-  kilometres: (value) => `${value.toFixed(1)} km`,
+  kilometres: (value) => `${fixed(value, 1)} km`,
   metres: (value) => `${formatInteger(value)} m`,
   millimetres: (value) => `${formatInteger(value)} mm`,
-  seconds: (value) => `${value.toFixed(1)} s`,
-  knots: (value) => `${value.toFixed(1)} kn`,
-  degreesPerSecond: (value) => `${value.toFixed(1)}°/s`,
+  seconds: (value) => `${fixed(value, 1)} s`,
+  knots: (value) => `${fixed(value, 1)} kn`,
+  degreesPerSecond: (value) => `${fixed(value, 1)}°/s`,
   percent: formatPercent,
   hitPoints: formatInteger,
   count: formatInteger,
@@ -262,5 +267,6 @@ export interface VerticalSpan {
 
 export function cardTop(tile: VerticalSpan, area: VerticalSpan, height: number, gap: number): number {
   const below = tile.bottom + gap;
-  return below + height <= area.bottom ? below : Math.max(area.top + gap, tile.top - gap - height);
+  const above = tile.top - gap - height;
+  return below + height <= area.bottom || above < area.top ? below : above;
 }

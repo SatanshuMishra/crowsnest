@@ -1,6 +1,14 @@
 <script lang="ts" module>
   import { backend } from "../../lib/backend";
-  import { buildFor, cacheByKey, captainView, type CaptainView } from "../../lib/captain";
+  import {
+    buildFor,
+    cacheByKey,
+    captainView,
+    impactsFor,
+    NO_IMPACTS,
+    type CaptainView,
+    type ImpactsById,
+  } from "../../lib/captain";
   import type { CaptainReport, ShipClass } from "../../lib/types";
 
   const loadCatalog = cacheByKey((build: number) => backend.skillCatalog(build));
@@ -25,25 +33,35 @@
       return { kind: "failed", reason: String(error) };
     }
   }
+
+  async function readImpacts(battleId: string, playerName: string): Promise<ImpactsById> {
+    try {
+      return impactsFor(await backend.captainImpacts(), battleId, playerName);
+    } catch {
+      return NO_IMPACTS;
+    }
+  }
 </script>
 
 <script lang="ts">
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
+  import SkillCard from "./SkillCard.svelte";
   import {
     gridColumns,
     LOADING_VIEW,
+    neighbour,
     pointsLabel,
     pointsSpent,
     SKILL_COSTS,
     skillInitials,
     skillLabel,
     skillRows,
-    skillTitle,
     spentLabel,
+    tabStop,
   } from "../../lib/captain";
   import { shipClassBadge } from "../../lib/format";
-  import type { Player } from "../../lib/types";
+  import type { Player, SkillSlot } from "../../lib/types";
 
   interface Props {
     player: Player;
@@ -56,8 +74,23 @@
     view: CaptainView;
   }
 
+  interface ShownImpacts {
+    key: string;
+    impacts: ImpactsById;
+  }
+
+  interface TileRef {
+    key: string;
+    id: number;
+  }
+
+  interface OpenTile extends TileRef {
+    tile: HTMLElement;
+  }
+
   let { player, battleId, active }: Props = $props();
   const id = $props.id();
+  const cardId = `${id}-card`;
 
   const SKELETON_SLOTS: readonly number[] = [1, 2, 3, 4, 5, 6];
 
@@ -67,14 +100,27 @@
   const key = $derived(`${battleId ?? ""}/${shipClass}/${name}`);
 
   let shown = $state.raw<Shown | null>(null);
+  let shownImpacts = $state.raw<ShownImpacts | null>(null);
+  let grid = $state<HTMLElement>();
+  let focused = $state<number | null>(null);
+  let pinned = $state.raw<TileRef | null>(null);
+  let open = $state.raw<OpenTile | null>(null);
 
   const view = $derived(shown?.key === key ? shown.view : LOADING_VIEW);
+  const impacts = $derived(shownImpacts?.key === key ? shownImpacts.impacts : NO_IMPACTS);
   const learned = $derived(view.kind === "learned" ? view : null);
   const learnedIds = $derived(new Set(learned?.learned.map((skill) => skill.id) ?? []));
   const rows = $derived(learned ? skillRows(learned.grid) : []);
   const columns = $derived(learned ? gridColumns(learned.grid) : SKELETON_SLOTS.length);
   const spent = $derived(learned ? pointsSpent(learned.learned) : 0);
   const hasSkills = $derived(learned !== null && learned.learned.length > 0);
+  const stop = $derived(tabStop(rows, focused));
+  const pinnedId = $derived(pinned?.key === key ? pinned.id : null);
+  const card = $derived.by(() => {
+    const current = open?.key === key ? open : null;
+    const skill = current ? learned?.grid.skills.find((candidate) => candidate.id === current.id) : undefined;
+    return current && skill ? { skill, tile: current.tile, pinned: pinnedId === skill.id } : null;
+  });
 
   $effect(() => {
     if (!active || battleId === null || className === null) {
@@ -97,7 +143,93 @@
       stopped = true;
     };
   });
+
+  $effect(() => {
+    if (!active || battleId === null || className === null) {
+      return;
+    }
+    const current = key;
+    const battle = battleId;
+    const playerName = name;
+    if (untrack(() => shownImpacts?.key === current)) {
+      return;
+    }
+    let stopped = false;
+    void readImpacts(battle, playerName).then((read) => {
+      if (!stopped) {
+        shownImpacts = { key: current, impacts: read };
+      }
+    });
+    return () => {
+      stopped = true;
+    };
+  });
+
+  function tileFor(skillId: number): HTMLElement | null {
+    return grid?.querySelector<HTMLElement>(`[data-skill="${skillId}"]`) ?? null;
+  }
+
+  function show(skillId: number) {
+    const tile = tileFor(skillId);
+    open = tile ? { key, id: skillId, tile } : null;
+  }
+
+  function restore() {
+    if (pinnedId === null) {
+      open = null;
+    } else {
+      show(pinnedId);
+    }
+  }
+
+  function dismiss() {
+    pinned = null;
+    open = null;
+  }
+
+  function onTileFocus(skillId: number) {
+    focused = skillId;
+    show(skillId);
+  }
+
+  function toggle(skillId: number) {
+    focused = skillId;
+    pinned = pinnedId === skillId ? null : { key, id: skillId };
+    show(skillId);
+  }
+
+  function onTileKeydown(event: KeyboardEvent, skill: SkillSlot) {
+    const next = neighbour(rows, skill, event.key);
+    if (!next) {
+      return;
+    }
+    event.preventDefault();
+    tileFor(next.id)?.focus();
+  }
+
+  function onGridFocusout(event: FocusEvent) {
+    if (!grid?.contains(event.relatedTarget as Node | null)) {
+      restore();
+    }
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && card) {
+      event.preventDefault();
+      dismiss();
+    }
+  }
+
+  function onWindowClick(event: MouseEvent) {
+    const target = event.target as Node | null;
+    const inside = grid?.contains(target) || document.getElementById(cardId)?.contains(target);
+    if (card && !inside) {
+      dismiss();
+    }
+  }
 </script>
+
+<svelte:window onkeydowncapture={onWindowKeydown} onclick={onWindowClick} />
 
 <div class="captain">
   <div class="status" role="status" aria-atomic="true">
@@ -140,52 +272,65 @@
       {/each}
     </div>
   {:else if learned && hasSkills}
-    <div class="grid" role="group" aria-labelledby="{id}-caption" style:--columns={columns}>
+    <div
+      class="grid"
+      role="group"
+      aria-labelledby="{id}-caption"
+      style:--columns={columns}
+      bind:this={grid}
+      onpointerleave={restore}
+      onfocusout={onGridFocusout}
+    >
       {#each rows as row (row.cost)}
         <div class="row">
           <span class="cost-label num" aria-hidden="true">{row.cost}</span>
-          <ul class="tiles" aria-label={pointsLabel(row.cost)}>
+          <div class="tiles" role="group" aria-label={pointsLabel(row.cost)}>
             {#each row.skills as skill (skill.id)}
               {@const isLearned = learnedIds.has(skill.id)}
-              <li
+              {@const isOpen = card?.skill.id === skill.id}
+              <button
+                type="button"
                 class="tile"
                 class:learned={isLearned}
+                class:open={isOpen}
                 style:grid-column={String(skill.column)}
-                title={skillTitle(skill)}
+                data-skill={skill.id}
+                tabindex={skill.id === stop ? 0 : -1}
                 aria-label={skillLabel(skill, isLearned)}
+                aria-describedby={isOpen ? cardId : undefined}
+                onpointerenter={() => show(skill.id)}
+                onfocus={() => onTileFocus(skill.id)}
+                onclick={() => toggle(skill.id)}
+                onkeydown={(event) => onTileKeydown(event, skill)}
               >
                 {#if skill.icon}
                   <span class="glyph" style:mask-image={`url("${skill.icon}")`} aria-hidden="true"></span>
                 {:else}
                   <span class="initials" aria-hidden="true">{skillInitials(skill.name)}</span>
                 {/if}
-              </li>
+              </button>
             {/each}
-          </ul>
+          </div>
         </div>
       {/each}
     </div>
 
-    <ul class="learned-list" aria-label="Learned skills">
-      {#each learned.learned as skill (skill.id)}
-        <li>
-          <span class="cost num" aria-hidden="true">{skill.cost}</span>
-          <div class="skill">
-            <p class="name">{skill.name}<span class="visually-hidden">, {pointsLabel(skill.cost)}</span></p>
-            {#if skill.description}
-              <p class="description">{skill.description}</p>
-            {/if}
-          </div>
-        </li>
-      {/each}
-    </ul>
-
-    <p class="note">Read from the game’s replay of this battle. Captain skills are shown for your own team only.</p>
+    {#if card}
+      <SkillCard
+        id={cardId}
+        skill={card.skill}
+        learned={learnedIds.has(card.skill.id)}
+        impact={impacts.get(card.skill.id) ?? null}
+        anchor={card.tile}
+        pinned={card.pinned}
+      />
+    {/if}
   {/if}
 </div>
 
 <style>
   .captain {
+    position: relative;
     display: flex;
     flex-direction: column;
   }
@@ -226,28 +371,43 @@
 
   .tiles {
     display: grid;
-    grid-template-columns: repeat(var(--columns), var(--skill-tile));
-    grid-auto-rows: var(--skill-tile);
+    flex: 1;
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
     gap: var(--space-2);
-    min-height: var(--skill-tile);
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    min-width: 0;
   }
 
   .tile {
     display: grid;
     place-items: center;
+    aspect-ratio: 1;
+    min-width: 0;
     padding: calc(var(--space-1) / 2);
     border: 1px solid transparent;
     border-radius: var(--radius-md);
+    background: none;
     color: var(--text-faint);
+    container-type: inline-size;
+  }
+
+  button.tile {
+    cursor: default;
+  }
+
+  button.tile:hover,
+  .tile.open {
+    background: var(--surface-hover);
+    color: var(--text-muted);
   }
 
   .tile.learned {
     border-color: var(--border-strong);
     background: var(--surface-hover);
     color: var(--text);
+  }
+
+  .tile.learned.open {
+    border-color: var(--text-muted);
   }
 
   .glyph {
@@ -261,6 +421,7 @@
 
   .initials {
     font-size: var(--fs-xs);
+    font-size: calc(var(--fs-xs) * 100cqi / var(--skill-tile));
     font-weight: var(--weight-medium);
   }
 
@@ -277,49 +438,6 @@
     to {
       opacity: 0.45;
     }
-  }
-
-  .learned-list {
-    margin: var(--space-5) 0 0;
-    padding: 0;
-    border-top: 1px solid var(--border);
-    list-style: none;
-  }
-
-  .learned-list li {
-    display: flex;
-    gap: var(--space-3);
-    padding: var(--space-2) 0;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .cost {
-    flex: none;
-    width: var(--space-3);
-    color: var(--text-muted);
-    font-size: var(--fs-md);
-  }
-
-  .skill {
-    min-width: 0;
-  }
-
-  .name {
-    margin: 0;
-    font-size: var(--fs-md);
-  }
-
-  .description {
-    margin: var(--space-1) 0 0;
-    color: var(--text-muted);
-    font-size: var(--fs-sm);
-    white-space: pre-line;
-  }
-
-  .note {
-    margin: var(--space-5) 0 0;
-    color: var(--text-muted);
-    font-size: var(--fs-sm);
   }
 
   .state {

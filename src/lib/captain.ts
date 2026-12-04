@@ -1,4 +1,18 @@
-import type { CaptainBuild, CaptainReport, Relation, ShipClass, SkillCatalog, SkillGrid, SkillSlot } from "./types";
+import { formatInteger, MISSING } from "./format";
+import type {
+  CaptainBuild,
+  CaptainImpacts,
+  CaptainReport,
+  ImpactEffect,
+  ImpactUnit,
+  Relation,
+  ShipClass,
+  SkillCatalog,
+  SkillCondition,
+  SkillGrid,
+  SkillImpact,
+  SkillSlot,
+} from "./types";
 
 export const MAX_POINTS = 21;
 export const SKILL_COSTS: readonly number[] = [1, 2, 3, 4];
@@ -106,4 +120,147 @@ export function cacheByKey<K, V>(load: (key: K) => Promise<V>): (key: K) => Prom
     });
     return pending;
   };
+}
+
+export type ImpactsById = ReadonlyMap<number, SkillImpact>;
+
+export const NO_IMPACTS: ImpactsById = new Map();
+
+export function impactsFor(impacts: CaptainImpacts, battleId: string, playerName: string): ImpactsById {
+  if (impacts.battleId !== battleId || !Object.hasOwn(impacts.players, playerName)) {
+    return NO_IMPACTS;
+  }
+  return new Map((impacts.players[playerName] ?? []).map((impact) => [impact.id, impact]));
+}
+
+const CONDITIONS: Record<SkillCondition, string> = {
+  undetected: "Applies only while the ship is undetected.",
+  detected: "Applies only while the ship is detected.",
+  enemyNearby: "Applies only while an enemy is within range.",
+  noEnemyNearby: "Applies only while no enemy is within detection range.",
+  outnumbered: "Applies only while the team is outnumbered nearby.",
+  airDefenseActive: "Applies only while the ship’s AA defense is active.",
+  consumableActive: "Applies only while a consumable is active.",
+  lowBattery: "Applies only while the submarine’s battery is low.",
+  damaged: "Shown at half hit points; the effect grows as the ship loses hit points.",
+  other: "Applies only in certain situations.",
+};
+
+export function conditionSentence(condition: SkillCondition): string {
+  return CONDITIONS[condition];
+}
+
+const PERCENT_DECIMALS_BELOW = 10;
+const PLAIN_GROUPED_FROM = 100;
+
+function formatPercent(value: number): string {
+  const tenths = Number(value.toFixed(1));
+  return Math.abs(tenths) < PERCENT_DECIMALS_BELOW ? `${value.toFixed(1)}%` : `${Math.round(value)}%`;
+}
+
+function formatPlain(value: number): string {
+  return Math.abs(value) >= PLAIN_GROUPED_FROM ? formatInteger(value) : String(Number(value.toFixed(2)));
+}
+
+const UNIT_FORMATS: Record<ImpactUnit, (value: number) => string> = {
+  kilometres: (value) => `${value.toFixed(1)} km`,
+  metres: (value) => `${formatInteger(value)} m`,
+  millimetres: (value) => `${formatInteger(value)} mm`,
+  seconds: (value) => `${value.toFixed(1)} s`,
+  knots: (value) => `${value.toFixed(1)} kn`,
+  degreesPerSecond: (value) => `${value.toFixed(1)}°/s`,
+  percent: formatPercent,
+  hitPoints: formatInteger,
+  count: formatInteger,
+  plain: formatPlain,
+};
+
+export function formatImpact(value: number, unit: ImpactUnit): string {
+  return Number.isFinite(value) ? UNIT_FORMATS[unit](value) : MISSING;
+}
+
+export interface ImpactRow {
+  label: string;
+  before: string;
+  after: string;
+  effect: ImpactEffect;
+}
+
+export function visibleLines(impact: SkillImpact | null): ImpactRow[] {
+  return (impact?.lines ?? [])
+    .map((line) => ({
+      label: line.label,
+      before: formatImpact(line.before, line.unit),
+      after: formatImpact(line.after, line.unit),
+      effect: line.effect,
+    }))
+    .filter((row) => row.before !== row.after);
+}
+
+export function impactHeading(learned: boolean): string {
+  return learned ? "On this ship" : "If learned";
+}
+
+export function learnedStatus(learned: boolean): string {
+  return learned ? "Learned" : "Not learned";
+}
+
+const SPOKEN_EFFECTS: Record<ImpactEffect, string> = {
+  better: ", better",
+  worse: ", worse",
+  neutral: "",
+};
+
+export function spokenEffect(effect: ImpactEffect): string {
+  return SPOKEN_EFFECTS[effect];
+}
+
+function nearestColumn(skills: readonly SkillSlot[], column: number): SkillSlot | null {
+  return skills.reduce<SkillSlot | null>(
+    (best, skill) => (best === null || Math.abs(skill.column - column) < Math.abs(best.column - column) ? skill : best),
+    null,
+  );
+}
+
+function filledRows(rows: readonly SkillRow[]): SkillRow[] {
+  return rows.filter((row) => row.skills.length > 0);
+}
+
+export function neighbour(rows: readonly SkillRow[], from: SkillSlot, key: string): SkillSlot | null {
+  const index = rows.findIndex((row) => row.skills.some((skill) => skill.id === from.id));
+  const row = rows[index]?.skills;
+  if (!row) {
+    return null;
+  }
+  switch (key) {
+    case "ArrowRight":
+      return row.find((skill) => skill.column > from.column) ?? null;
+    case "ArrowLeft":
+      return row.filter((skill) => skill.column < from.column).at(-1) ?? null;
+    case "Home":
+      return row[0] ?? null;
+    case "End":
+      return row.at(-1) ?? null;
+    case "ArrowDown":
+      return nearestColumn(filledRows(rows.slice(index + 1))[0]?.skills ?? [], from.column);
+    case "ArrowUp":
+      return nearestColumn(filledRows(rows.slice(0, index)).at(-1)?.skills ?? [], from.column);
+    default:
+      return null;
+  }
+}
+
+export function tabStop(rows: readonly SkillRow[], focused: number | null): number | null {
+  const ids = rows.flatMap((row) => row.skills.map((skill) => skill.id));
+  return focused !== null && ids.includes(focused) ? focused : (ids[0] ?? null);
+}
+
+export interface VerticalSpan {
+  top: number;
+  bottom: number;
+}
+
+export function cardTop(tile: VerticalSpan, area: VerticalSpan, height: number, gap: number): number {
+  const below = tile.bottom + gap;
+  return below + height <= area.bottom ? below : Math.max(area.top + gap, tile.top - gap - height);
 }

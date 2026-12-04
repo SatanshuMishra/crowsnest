@@ -79,7 +79,15 @@
         {/key}
       {/if}
     </main>
-    <PlayerDetail player={selectedPlayer} {region} {settings} {source} {playing} onclose={closePlayer} />
+    <PlayerDetail
+      player={selectedPlayer}
+      battleId={battle?.id ?? null}
+      {region}
+      {settings}
+      {source}
+      {playing}
+      onclose={closePlayer}
+    />
   </div>
 {/if}
 

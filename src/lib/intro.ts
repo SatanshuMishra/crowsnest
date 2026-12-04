@@ -118,6 +118,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 7,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Upgrades and signals",
+        body: "Hover a teammate’s upgrades and signals under This battle to see what each one changes on their ship.",
+        hero: { kind: "glyphs", icons: ["flag"] },
+        wash: "violet",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

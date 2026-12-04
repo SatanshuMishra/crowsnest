@@ -105,6 +105,10 @@
   const SKELETON_SLOTS: readonly number[] = [1, 2, 3, 4, 5, 6];
   const NO_ITEM_FOCUS: Readonly<Record<ItemGroup, number | null>> = { upgrades: null, signals: null };
 
+  interface FocusedItems extends Record<ItemGroup, number | null> {
+    key: string;
+  }
+
   const name = $derived(player.name);
   const shipClass = $derived<ShipClass>(player.ship?.class ?? "unknown");
   const className = $derived(shipClassBadge(shipClass)?.name ?? null);
@@ -114,13 +118,14 @@
   let shownLoadout = $state.raw<ShownLoadout | null>(null);
   let root = $state<HTMLElement>();
   let focused = $state<number | null>(null);
-  let focusedItems = $state.raw(NO_ITEM_FOCUS);
+  let focusedItems = $state.raw<FocusedItems | null>(null);
   let pinned = $state.raw<TileRef | null>(null);
   let open = $state.raw<OpenTile | null>(null);
   let hovered: string | null = null;
 
   const view = $derived(shown?.key === key ? shown.view : LOADING_VIEW);
   const loadout = $derived(shownLoadout?.key === key ? shownLoadout.loadout : LOADING_LOADOUT);
+  const itemFocus = $derived(focusedItems?.key === key ? focusedItems : NO_ITEM_FOCUS);
   const learned = $derived(view.kind === "learned" ? view : null);
   const learnedIds = $derived(new Set(learned?.learned.map((skill) => skill.id) ?? []));
   const rows = $derived(learned ? skillRows(learned.grid) : []);
@@ -247,7 +252,7 @@
   }
 
   function rememberItem(group: ItemGroup, index: number) {
-    focusedItems = { ...focusedItems, [group]: index };
+    focusedItems = { ...itemFocus, key, [group]: index };
   }
 
   function onItemFocus(group: ItemGroup, index: number, tile: string) {
@@ -306,7 +311,7 @@
 {/snippet}
 
 {#snippet itemGrid(group: ItemGroup, tiles: readonly LoadoutTile[])}
-  {@const itemStop = flatTabStop(tiles.length, focusedItems[group])}
+  {@const itemStop = flatTabStop(tiles.length, itemFocus[group])}
   <div
     class="grid"
     role="group"

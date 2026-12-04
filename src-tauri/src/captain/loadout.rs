@@ -12,6 +12,7 @@ use wows_replays::analyzer::arena_scan::scan_arena_state;
 use wows_replays::packet2::{PacketType, Parser};
 use wowsunpack::data::Version;
 use wowsunpack::data::ship_config::parse_ship_config_value;
+use wowsunpack::game_types::GameParamId;
 use wowsunpack::rpc::entitydefs::EntitySpec;
 use wowsunpack::rpc::typedefs::ArgValue;
 
@@ -39,8 +40,9 @@ const CREW_PARAMS_ID: &str = "paramsId";
 const SHIP_CONFIG_HEADER_WORDS: usize = 3;
 const UNIT_SPACER_SINCE: Version = Version::base(13, 2, 0);
 const MODERNIZATION_OPTIONS_LIMIT: u32 = 64;
-const MODERNIZATION_SLOTS_LIMIT: u32 = 16;
-const EXTERIORS_LIMIT: u32 = 32;
+const SLOT_LISTS_SINCE: Version = Version::base(15, 10, 0);
+pub const UPGRADE_SLOTS_LIMIT: usize = 16;
+pub const EXTERIORS_LIMIT: usize = 32;
 
 type RawPlayer = HashMap<i64, String>;
 type LearnedSkills = Vec<Vec<u8>>;
@@ -82,7 +84,7 @@ struct Fitted {
     exteriors: Vec<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Outfit {
     upgrades: Vec<Option<u64>>,
     exteriors: Vec<u64>,
@@ -371,19 +373,14 @@ fn crew_params_id(value: &ArgValue<'_>) -> Option<u64> {
 
 fn fitted_in(value: &ArgValue<'_>, version: &Version) -> Option<Fitted> {
     let config = parse_ship_config_value(value, version)?;
-    let listed = Outfit {
-        upgrades: ids_of(config.modernization().iter().map(|id| id.raw()))
-            .into_iter()
-            .map(Some)
-            .collect(),
-        exteriors: Vec::new(),
-    };
     let Outfit {
         upgrades,
         exteriors,
     } = match value {
-        ArgValue::Blob(blob) => slotted_outfit(blob, version).unwrap_or(listed),
-        _ => listed,
+        ArgValue::Blob(blob) if version.is_at_least(&SLOT_LISTS_SINCE) => {
+            slotted_outfit(blob, version)
+        }
+        _ => listed_outfit(config.modernization()),
     };
     Some(Fitted {
         ship_params_id: Some(config.ship_params_id().raw()),
@@ -397,40 +394,62 @@ fn ids_of(ids: impl IntoIterator<Item = u64>) -> Vec<u64> {
     ids.into_iter().filter(|id| *id != 0).collect()
 }
 
-fn slotted_outfit(blob: &[u8], version: &Version) -> Option<Outfit> {
+fn listed_outfit(listed: &[GameParamId]) -> Outfit {
+    let upgrades = if listed.len() <= UPGRADE_SLOTS_LIMIT {
+        ids_of(listed.iter().map(|id| id.raw()))
+            .into_iter()
+            .map(Some)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Outfit {
+        upgrades,
+        exteriors: Vec::new(),
+    }
+}
+
+fn slotted_outfit(blob: &[u8], version: &Version) -> Outfit {
     let words: Vec<u32> = blob
         .as_chunks::<4>()
         .0
         .iter()
         .map(|word| u32::from_le_bytes(*word))
         .collect();
+    upgrade_slots(&words, version).map_or_else(Outfit::default, |(upgrades, exterior_section)| {
+        Outfit {
+            upgrades,
+            exteriors: exteriors_at(&words, exterior_section).unwrap_or_default(),
+        }
+    })
+}
+
+fn upgrade_slots(words: &[u32], version: &Version) -> Option<(Vec<Option<u64>>, usize)> {
     let unit_count = usize::try_from(*words.get(SHIP_CONFIG_HEADER_WORDS)?).ok()?;
     let spacer = usize::from(version.is_at_least(&UNIT_SPACER_SINCE));
     let section = SHIP_CONFIG_HEADER_WORDS + 1 + unit_count + spacer;
-    let slots = *words
-        .get(section)
-        .filter(|slots| **slots <= MODERNIZATION_SLOTS_LIMIT)?;
-    let (upgrades, exterior_section) =
-        (0..slots).try_fold((Vec::new(), section + 1), |(fitted, at), _| {
-            let chosen = *words.get(at)?;
-            let owned = *words.get(at + 1)?;
-            let first_option = at + 2;
-            let next = first_option + usize::try_from(owned).ok()?;
-            let options = words.get(first_option..next)?;
-            let consistent =
-                owned <= MODERNIZATION_OPTIONS_LIMIT && (chosen == 0 || options.contains(&chosen));
-            consistent.then(|| ([fitted, vec![slot_upgrade(chosen)]].concat(), next))
-        })?;
-    let exterior_count = *words
-        .get(exterior_section)
-        .filter(|count| **count <= EXTERIORS_LIMIT)?;
-    let first_exterior = exterior_section + 1;
-    let exteriors =
-        words.get(first_exterior..first_exterior + usize::try_from(exterior_count).ok()?)?;
-    Some(Outfit {
-        upgrades,
-        exteriors: ids_of(exteriors.iter().copied().map(u64::from)),
+    let slots = usize::try_from(*words.get(section)?)
+        .ok()
+        .filter(|slots| *slots <= UPGRADE_SLOTS_LIMIT)?;
+    (0..slots).try_fold((Vec::new(), section + 1), |(fitted, at), _| {
+        let chosen = *words.get(at)?;
+        let owned = *words.get(at + 1)?;
+        let first_option = at + 2;
+        let next = first_option + usize::try_from(owned).ok()?;
+        let options = words.get(first_option..next)?;
+        let consistent =
+            owned <= MODERNIZATION_OPTIONS_LIMIT && (chosen == 0 || options.contains(&chosen));
+        consistent.then(|| ([fitted, vec![slot_upgrade(chosen)]].concat(), next))
     })
+}
+
+fn exteriors_at(words: &[u32], section: usize) -> Option<Vec<u64>> {
+    let count = usize::try_from(*words.get(section)?)
+        .ok()
+        .filter(|count| *count <= EXTERIORS_LIMIT)?;
+    let first = section + 1;
+    let exteriors = words.get(first..first + count)?;
+    Some(ids_of(exteriors.iter().copied().map(u64::from)))
 }
 
 fn slot_upgrade(chosen: u32) -> Option<u64> {
@@ -1122,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn the_exteriors_are_read_up_to_their_cap_and_an_inconsistent_list_is_not_read() {
+    fn the_exteriors_are_read_up_to_their_cap_and_an_inconsistent_list_keeps_the_slots() {
         let slotted = [
             1,
             word(SHIP_ID),
@@ -1139,50 +1158,138 @@ mod tests {
         ];
         let config = |exteriors: &[u32]| blob(&[slotted.as_slice(), exteriors].concat());
         let outfit = |exteriors: &[u32]| slotted_outfit(&config(exteriors), &current_version());
-        let most: Vec<u32> = (0..EXTERIORS_LIMIT)
-            .map(|offset| SIGNAL_FLAG_FLOWN + offset)
-            .collect();
+        let cap = u32::try_from(EXTERIORS_LIMIT).unwrap();
+        let most: Vec<u32> = (0..cap).map(|offset| SIGNAL_FLAG_FLOWN + offset).collect();
+        let slots_alone = Outfit {
+            upgrades: vec![Some(u64::from(FITTED_IN_SLOT_ONE))],
+            exteriors: Vec::new(),
+        };
         assert_eq!(
-            outfit(&[[EXTERIORS_LIMIT].as_slice(), &most].concat()),
-            Some(Outfit {
-                upgrades: vec![Some(u64::from(FITTED_IN_SLOT_ONE))],
+            outfit(&[[cap].as_slice(), &most].concat()),
+            Outfit {
                 exteriors: most.iter().copied().map(u64::from).collect(),
-            })
+                ..slots_alone.clone()
+            }
         );
-        let too_many = [[EXTERIORS_LIMIT + 1].as_slice(), &most, &[CAMOUFLAGE_FLOWN]].concat();
-        assert_eq!(outfit(&too_many), None);
-        assert_eq!(outfit(&[3, CAMOUFLAGE_FLOWN, SIGNAL_FLAG_FLOWN]), None);
-        assert_eq!(outfit(&[]), None);
-        let listed = fitted_in(
-            &ArgValue::Blob(&config(&[3, CAMOUFLAGE_FLOWN, SIGNAL_FLAG_FLOWN])),
-            &current_version(),
-        )
-        .unwrap();
-        assert_eq!(listed.upgrades, vec![Some(u64::from(FITTED_IN_SLOT_ONE))]);
-        assert!(listed.exteriors.is_empty());
+        let too_many = [[cap + 1].as_slice(), &most, &[CAMOUFLAGE_FLOWN]].concat();
+        assert_eq!(outfit(&too_many), slots_alone);
+        assert_eq!(
+            outfit(&[3, CAMOUFLAGE_FLOWN, SIGNAL_FLAG_FLOWN]),
+            slots_alone
+        );
+        assert_eq!(outfit(&[]), slots_alone);
     }
 
     #[test]
-    fn a_ship_configuration_claiming_more_upgrade_slots_than_any_ship_has_is_not_read_as_slotted() {
+    fn every_slot_is_kept_in_place_when_only_the_exterior_list_is_inconsistent() {
+        let config = blob(&[
+            1,
+            word(SHIP_ID),
+            21,
+            3,
+            word(HULL_ID),
+            ARTILLERY_ID,
+            0,
+            0,
+            3,
+            FITTED_IN_SLOT_ONE,
+            2,
+            FITTED_IN_SLOT_ONE,
+            OWNED_IN_SLOT_ONE,
+            0,
+            1,
+            OWNED_IN_SLOT_ONE,
+            FITTED_IN_SLOT_THREE,
+            2,
+            OWNED_IN_SLOT_THREE,
+            FITTED_IN_SLOT_THREE,
+            3,
+            CAMOUFLAGE_FLOWN,
+        ]);
+        let fitted = fitted_in(&ArgValue::Blob(&config), &current_version()).unwrap();
+        assert_eq!(
+            fitted.upgrades,
+            vec![
+                Some(u64::from(FITTED_IN_SLOT_ONE)),
+                None,
+                Some(u64::from(FITTED_IN_SLOT_THREE)),
+            ]
+        );
+        assert!(fitted.exteriors.is_empty());
+    }
+
+    fn before_slot_lists() -> Version {
+        Version::try_from_client_exe("15,9,0,13500000").unwrap()
+    }
+
+    #[test]
+    fn a_ship_configuration_claiming_more_upgrade_slots_than_any_ship_has_gives_no_upgrades() {
         let header = [1, word(SHIP_ID), 21, 3, word(HULL_ID), ARTILLERY_ID, 0, 0];
-        let slotted = |slots: u32| {
-            let empty_slots = vec![0; usize::try_from(slots * 2).unwrap()];
-            let words = [header.as_slice(), &[slots], &empty_slots, &[0]].concat();
+        let slotted = |slots: usize| {
+            let empty_slots = vec![0; slots * 2];
+            let count = u32::try_from(slots).unwrap();
+            let words = [header.as_slice(), &[count], &empty_slots, &[0]].concat();
             slotted_outfit(&blob(&words), &current_version())
         };
-        let every_slot = usize::try_from(MODERNIZATION_SLOTS_LIMIT).unwrap();
         assert_eq!(
-            slotted(MODERNIZATION_SLOTS_LIMIT),
-            Some(Outfit {
-                upgrades: vec![None; every_slot],
+            slotted(UPGRADE_SLOTS_LIMIT),
+            Outfit {
+                upgrades: vec![None; UPGRADE_SLOTS_LIMIT],
                 exteriors: Vec::new(),
-            })
+            }
         );
-        assert_eq!(slotted(MODERNIZATION_SLOTS_LIMIT + 1), None);
+        assert_eq!(slotted(UPGRADE_SLOTS_LIMIT + 1), Outfit::default());
     }
 
     #[test]
-    fn a_ship_configuration_listing_its_upgrades_plainly_is_read_as_listed() {
+    fn a_ship_configuration_listing_its_upgrades_plainly_is_read_as_listed_before_slot_lists() {
+        let config = blob(&[
+            1,
+            word(SHIP_ID),
+            9,
+            1,
+            word(HULL_ID),
+            0,
+            2,
+            FITTED_IN_SLOT_ONE,
+            FITTED_IN_SLOT_THREE,
+        ]);
+        let fitted = fitted_in(&ArgValue::Blob(&config), &before_slot_lists()).unwrap();
+        assert_eq!(
+            fitted.upgrades,
+            vec![
+                Some(u64::from(FITTED_IN_SLOT_ONE)),
+                Some(u64::from(FITTED_IN_SLOT_THREE))
+            ]
+        );
+        assert!(fitted.exteriors.is_empty());
+        assert_eq!(fitted.units, vec![HULL_ID]);
+    }
+
+    #[test]
+    fn a_plain_upgrade_list_longer_than_any_ship_has_gives_no_upgrades() {
+        let listed = |count: usize| {
+            let ids = vec![FITTED_IN_SLOT_ONE; count];
+            let words = [
+                [1, word(SHIP_ID), 9, 1, word(HULL_ID), 0].as_slice(),
+                &[u32::try_from(count).unwrap()],
+                &ids,
+            ]
+            .concat();
+            fitted_in(&ArgValue::Blob(&blob(&words)), &before_slot_lists())
+                .unwrap()
+                .upgrades
+        };
+        assert_eq!(
+            listed(UPGRADE_SLOTS_LIMIT),
+            vec![Some(u64::from(FITTED_IN_SLOT_ONE)); UPGRADE_SLOTS_LIMIT]
+        );
+        assert!(listed(UPGRADE_SLOTS_LIMIT + 1).is_empty());
+        assert!(listed(1_000).is_empty());
+    }
+
+    #[test]
+    fn a_slot_list_that_cannot_be_read_gives_no_upgrades_rather_than_a_plain_misreading() {
         let config = blob(&[
             1,
             word(SHIP_ID),
@@ -1195,15 +1302,8 @@ mod tests {
             FITTED_IN_SLOT_THREE,
         ]);
         let fitted = fitted_in(&ArgValue::Blob(&config), &current_version()).unwrap();
-        assert_eq!(
-            fitted.upgrades,
-            vec![
-                Some(u64::from(FITTED_IN_SLOT_ONE)),
-                Some(u64::from(FITTED_IN_SLOT_THREE))
-            ]
-        );
+        assert!(fitted.upgrades.is_empty());
         assert!(fitted.exteriors.is_empty());
-        assert_eq!(fitted.units, vec![HULL_ID]);
     }
 
     #[test]

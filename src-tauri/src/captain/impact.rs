@@ -38,7 +38,7 @@ use wowsunpack::game_params::types::{
 use wowsunpack::game_types::GameParamId;
 
 use crate::arena::division::PARSER_STACK;
-use crate::captain::loadout::{AlliedBuilds, ShipBuild};
+use crate::captain::loadout::{AlliedBuilds, EXTERIORS_LIMIT, ShipBuild, UPGRADE_SLOTS_LIMIT};
 use crate::model::{
     CaptainImpacts, ImpactEffect, ImpactLine, ImpactUnit, LoadoutItem, ShipLoadout, SkillCondition,
     SkillImpact,
@@ -298,11 +298,14 @@ fn loadout_for(
     let ship = FittedShip::of(&param, &build.units, provider)?;
     let crew = crew_param(build.crew_params_id, provider)?;
     let skills = crew.crew()?.skills()?;
-    let (slots, fitted) = slots_of(&build.upgrades, provider);
+    let (slots, fitted) = slots_of(within(&build.upgrades, UPGRADE_SLOTS_LIMIT), provider);
     let equipped: Vec<Rc<Param>> = fitted
         .iter()
         .cloned()
-        .chain(signal_flags(&build.exteriors, provider))
+        .chain(signal_flags(
+            within(&build.exteriors, EXTERIORS_LIMIT),
+            provider,
+        ))
         .collect();
     let modernizations = modernizations_of(&equipped, ship.species, version);
     let full = full_build(&build.skills, equipped.len());
@@ -319,7 +322,10 @@ fn loadout_for(
             provider,
             version,
         )
-    })?;
+    });
+    if layered.is_none() {
+        log::warn!("the full build of {} could not be worked out", param.name());
+    }
     let items: Vec<LoadoutItem> = equipped
         .iter()
         .zip(&modernizations)
@@ -330,21 +336,30 @@ fn loadout_for(
             } else {
                 ItemKind::Signal
             };
-            let lines = if modifiers.is_empty() {
-                Vec::new()
-            } else {
-                layered
+            let lines = match &layered {
+                Some(layered) if !modifiers.is_empty() => layered
                     .lines(&layer_sides(&layered.full, at), None)
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| {
+                        log::warn!("the build without {} could not be worked out", param.name());
+                        Vec::new()
+                    }),
+                _ => Vec::new(),
             };
             item_of(param, kind, lines, ship.species, text, version)
         })
         .collect();
     Some(ShipLoadout {
-        skills: ship.skill_impacts(&layered, skills, provider, version),
+        skills: layered
+            .as_ref()
+            .map(|layered| ship.skill_impacts(layered, skills, provider, version))
+            .unwrap_or_default(),
         upgrades: slots.iter().map(|slot| slot_item(*slot, &items)).collect(),
         signals: items.iter().skip(fitted.len()).cloned().collect(),
     })
+}
+
+fn within<T>(items: &[T], limit: usize) -> &[T] {
+    items.get(..limit).unwrap_or(items)
 }
 
 fn picked(skills: &[CrewSkill], ids: &[u8]) -> Vec<CrewSkill> {

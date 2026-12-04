@@ -1,6 +1,6 @@
 [package]
 name = "crowsnest"
-version = "1.2.0"
+version = "1.3.0"
 description = "A fast, private, local-first match monitor for World of Warships."
 authors = ["Satanshu Mishra"]
 license = "Apache-2.0"

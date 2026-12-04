@@ -29,6 +29,9 @@ pub const ROSTER_NOT_WRITTEN: &str =
 
 const REPLAY_READ_LIMIT: u64 = 64 << 20;
 const VEHICLE_ENTITY: &str = "Vehicle";
+const AVATAR_ENTITY: &str = "Avatar";
+const OWNER_PROPERTY: &str = "owner";
+const TEAM_PROPERTY: &str = "teamId";
 const CREW_PROPERTY: &str = "crewModifiersCompactParams";
 const SHIP_CONFIG_PROPERTY: &str = "shipConfig";
 const LEARNED_SKILLS: &str = "learnedSkills";
@@ -44,6 +47,8 @@ type Vehicles = HashMap<i64, Vehicle>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Vehicle {
+    owner: Option<i64>,
+    team: Option<i64>,
     learned: Option<LearnedSkills>,
     crew_params_id: Option<u64>,
     ship_params_id: Option<u64>,
@@ -53,6 +58,9 @@ struct Vehicle {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sighting {
+    Recorder {
+        avatar: i64,
+    },
     Created {
         id: i64,
         vehicle: Vehicle,
@@ -227,15 +235,21 @@ fn read_sightings(
         .specs_for(game_root, &version)
         .ok_or(GAME_FILES_UNREADABLE)?;
     let arena = scan_arena_state(&specs, version, &replay).ok_or(ROSTER_NOT_WRITTEN)?;
-    Ok(Sightings {
-        build,
-        version,
-        roster: arena
+    let sighted = sightings_in(&specs, version, replay.packet_data());
+    let (roster, vehicles) = recording_team_only(
+        arena
             .players
             .iter()
             .map(|player| player.raw().clone())
             .collect(),
-        vehicles: vehicles_from(sightings_in(&specs, version, replay.packet_data())),
+        recording_avatar(&sighted),
+        vehicles_from(sighted),
+    );
+    Ok(Sightings {
+        build,
+        version,
+        roster,
+        vehicles,
     })
 }
 
@@ -271,6 +285,11 @@ fn sightings_in(specs: &[EntitySpec], version: Version, packets: &[u8]) -> Vec<S
 
 fn sighting(payload: &PacketType<'_, '_>, version: &Version) -> Option<Sighting> {
     match payload {
+        PacketType::BasePlayerCreate(created) if created.entity_type == AVATAR_ENTITY => {
+            Some(Sighting::Recorder {
+                avatar: i64::from(created.entity_id.raw()),
+            })
+        }
         PacketType::EntityCreate(created) if created.entity_type == VEHICLE_ENTITY => {
             let crew = created.props.get(CREW_PROPERTY);
             let Fitted {
@@ -285,6 +304,8 @@ fn sighting(payload: &PacketType<'_, '_>, version: &Version) -> Option<Sighting>
             Some(Sighting::Created {
                 id: i64::from(created.entity_id.raw()),
                 vehicle: Vehicle {
+                    owner: created.props.get(OWNER_PROPERTY).and_then(ArgValue::as_i64),
+                    team: created.props.get(TEAM_PROPERTY).and_then(ArgValue::as_i64),
                     learned: crew.and_then(learned_skills),
                     crew_params_id: crew.and_then(crew_params_id),
                     ship_params_id,
@@ -384,9 +405,12 @@ fn vehicles_from(sightings: impl IntoIterator<Item = Sighting>) -> Vehicles {
     sightings
         .into_iter()
         .fold(Vehicles::new(), |vehicles, sighting| match sighting {
+            Sighting::Recorder { .. } => vehicles,
             Sighting::Created { id, vehicle } => {
                 let merged = match vehicles.get(&id).cloned() {
                     Some(known) => Vehicle {
+                        owner: vehicle.owner.or(known.owner),
+                        team: vehicle.team.or(known.team),
                         learned: newer_skills(known.learned, vehicle.learned),
                         crew_params_id: vehicle.crew_params_id.or(known.crew_params_id),
                         ship_params_id: vehicle.ship_params_id.or(known.ship_params_id),
@@ -431,6 +455,51 @@ fn newer_ids(earlier: Vec<u64>, later: Vec<u64>) -> Vec<u64> {
 
 fn with_vehicle(vehicles: Vehicles, id: i64, vehicle: Vehicle) -> Vehicles {
     vehicles.into_iter().chain([(id, vehicle)]).collect()
+}
+
+fn recording_avatar(sightings: &[Sighting]) -> Option<i64> {
+    sole(sightings.iter().filter_map(|sighting| match sighting {
+        Sighting::Recorder { avatar } => Some(*avatar),
+        _ => None,
+    }))
+}
+
+fn recording_team_only(
+    roster: Vec<RawPlayer>,
+    recorder: Option<i64>,
+    vehicles: Vehicles,
+) -> (Vec<RawPlayer>, Vehicles) {
+    let Some(team) = recorder.and_then(|avatar| team_of(avatar, &vehicles)) else {
+        return (Vec::new(), Vehicles::new());
+    };
+    let on_team: Vehicles = vehicles
+        .into_iter()
+        .filter(|(_, vehicle)| vehicle.team == Some(team))
+        .collect();
+    let seated = roster
+        .into_iter()
+        .filter(|entry| !vehicle_ids(entry, &on_team).is_empty())
+        .collect();
+    (seated, on_team)
+}
+
+fn team_of(avatar: i64, vehicles: &Vehicles) -> Option<i64> {
+    sole(
+        vehicles
+            .values()
+            .filter(|vehicle| vehicle.owner == Some(avatar))
+            .map(|vehicle| vehicle.team),
+    )
+    .flatten()
+}
+
+fn sole<T: Ord>(items: impl IntoIterator<Item = T>) -> Option<T> {
+    let distinct: Vec<T> = items
+        .into_iter()
+        .collect::<BTreeSet<T>>()
+        .into_iter()
+        .collect();
+    <[T; 1]>::try_from(distinct).ok().map(|[only]| only)
 }
 
 fn builds_in(
@@ -509,17 +578,23 @@ fn friendly_vehicles<'p, 'v>(
 }
 
 fn vehicle_of<'v>(entry: &RawPlayer, vehicles: &'v Vehicles) -> Option<&'v Vehicle> {
-    let ids: BTreeSet<i64> = entry
-        .values()
-        .map(String::as_str)
-        .filter_map(integer)
-        .filter(|id| vehicles.contains_key(id))
+    let matched: Vec<&Vehicle> = vehicle_ids(entry, vehicles)
+        .iter()
+        .filter_map(|id| vehicles.get(id))
         .collect();
-    let matched: Vec<&Vehicle> = ids.iter().filter_map(|id| vehicles.get(id)).collect();
     match matched.as_slice() {
         [vehicle] => Some(*vehicle),
         _ => None,
     }
+}
+
+fn vehicle_ids(entry: &RawPlayer, vehicles: &Vehicles) -> BTreeSet<i64> {
+    entry
+        .values()
+        .map(String::as_str)
+        .filter_map(integer)
+        .filter(|id| vehicles.contains_key(id))
+        .collect()
 }
 
 fn learned_by(player: &Player, vehicle: &Vehicle) -> Option<Vec<u8>> {
@@ -564,6 +639,8 @@ fn integer(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use pickled::Value;
+    use wows_replays::packet2::{BasePlayerCreatePacket, EntityCreatePacket, Rot3, Vec3};
+    use wows_replays::types::EntityId;
 
     use super::*;
     use crate::model::{PlayerStats, Relation, Ship};
@@ -629,6 +706,7 @@ mod tests {
             ship_params_id: Some(SHIP_ID),
             units: vec![HULL_ID],
             modernizations: vec![MODERNIZATION_ID],
+            ..Vehicle::default()
         }
     }
 
@@ -1060,5 +1138,218 @@ mod tests {
             },
         )]);
         assert_eq!(ship_builds_in(&roster, &sighted, &borrowed), expected);
+    }
+
+    const ROOK_AVATAR: i64 = 500_100;
+    const KNIGHT_AVATAR: i64 = 500_201;
+    const KING_AVATAR: i64 = 500_302;
+    const RECORDING_TEAM: i64 = 1;
+    const OTHER_TEAM: i64 = 0;
+
+    fn crewed(owner: i64, team: i64, per_class: [&[u8]; 6]) -> Vehicle {
+        Vehicle {
+            owner: Some(owner),
+            team: Some(team),
+            ..vehicle_with(per_class)
+        }
+    }
+
+    fn created(id: i64, vehicle: Vehicle) -> Sighting {
+        Sighting::Created { id, vehicle }
+    }
+
+    fn recorded_by(avatar: i64) -> Sighting {
+        Sighting::Recorder { avatar }
+    }
+
+    fn gated(roster: &[RawPlayer], sightings: Vec<Sighting>) -> (Vec<RawPlayer>, Vehicles) {
+        recording_team_only(
+            roster.to_vec(),
+            recording_avatar(&sightings),
+            vehicles_from(sightings),
+        )
+    }
+
+    fn ship_builds_for(
+        roster: &[RawPlayer],
+        vehicles: &Vehicles,
+        players: &[Player],
+    ) -> Vec<String> {
+        let borrowed: Vec<&Player> = players.iter().collect();
+        ship_builds_in(roster, vehicles, &borrowed)
+            .into_keys()
+            .collect()
+    }
+
+    #[test]
+    fn an_arena_file_marking_an_enemy_as_an_ally_gives_that_enemy_no_build() {
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("King", Relation::Ally, ShipClass::Cruiser),
+        ];
+        let roster = [seated("Rook", 500_101), seated("King", 500_303)];
+        let (seated, sighted) = gated(
+            &roster,
+            vec![
+                recorded_by(ROOK_AVATAR),
+                created(500_101, crewed(ROOK_AVATAR, RECORDING_TEAM, CRUISER_BUILD)),
+                created(500_303, crewed(KING_AVATAR, OTHER_TEAM, CRUISER_BUILD)),
+            ],
+        );
+        assert_eq!(
+            read(&seated, &sighted, &players),
+            builds(&[
+                ("Rook", learned(CRUISER_BUILD[2])),
+                ("King", CaptainBuild::Unknown),
+            ])
+        );
+        assert_eq!(ship_builds_for(&seated, &sighted, &players), ["Rook"]);
+    }
+
+    #[test]
+    fn an_ally_on_the_recording_team_keeps_its_build_and_no_enemy_vehicle_is_kept() {
+        let knight_build: [&[u8]; 6] = [&[], &[], &[4, 6], &[], &[], &[]];
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("Knight", Relation::Ally, ShipClass::Cruiser),
+            player("King", Relation::Enemy, ShipClass::Cruiser),
+        ];
+        let roster = [
+            seated("Rook", 500_101),
+            seated("Knight", 500_202),
+            seated("King", 500_303),
+        ];
+        let (seated, sighted) = gated(
+            &roster,
+            vec![
+                created(500_303, crewed(KING_AVATAR, OTHER_TEAM, CRUISER_BUILD)),
+                recorded_by(ROOK_AVATAR),
+                created(500_101, crewed(ROOK_AVATAR, RECORDING_TEAM, CRUISER_BUILD)),
+                created(500_202, crewed(KNIGHT_AVATAR, RECORDING_TEAM, knight_build)),
+            ],
+        );
+        assert_eq!(
+            sighted.keys().copied().collect::<BTreeSet<i64>>(),
+            BTreeSet::from([500_101, 500_202])
+        );
+        assert_eq!(seated, roster[..2]);
+        assert_eq!(
+            read(&seated, &sighted, &players),
+            builds(&[
+                ("Rook", learned(CRUISER_BUILD[2])),
+                ("Knight", learned(&[4, 6])),
+            ])
+        );
+        assert_eq!(
+            ship_builds_for(&seated, &sighted, &players),
+            ["Knight", "Rook"]
+        );
+    }
+
+    #[test]
+    fn no_build_is_given_when_the_recording_team_cannot_be_found() {
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("Knight", Relation::Ally, ShipClass::Cruiser),
+        ];
+        let roster = [seated("Rook", 500_101), seated("Knight", 500_202)];
+        let fleet = || {
+            vec![
+                created(500_101, crewed(ROOK_AVATAR, RECORDING_TEAM, CRUISER_BUILD)),
+                created(
+                    500_202,
+                    crewed(KNIGHT_AVATAR, RECORDING_TEAM, CRUISER_BUILD),
+                ),
+            ]
+        };
+        let teamless = Vehicle {
+            team: None,
+            ..crewed(ROOK_AVATAR, RECORDING_TEAM, CRUISER_BUILD)
+        };
+        let unfound = [
+            fleet(),
+            [vec![recorded_by(KING_AVATAR)], fleet()].concat(),
+            [
+                vec![recorded_by(ROOK_AVATAR), recorded_by(KNIGHT_AVATAR)],
+                fleet(),
+            ]
+            .concat(),
+            vec![
+                recorded_by(ROOK_AVATAR),
+                created(500_101, teamless),
+                created(
+                    500_202,
+                    crewed(KNIGHT_AVATAR, RECORDING_TEAM, CRUISER_BUILD),
+                ),
+            ],
+        ];
+        for (case, sightings) in unfound.into_iter().enumerate() {
+            let (seated, sighted) = gated(&roster, sightings);
+            assert!(seated.is_empty(), "{case}");
+            assert!(sighted.is_empty(), "{case}");
+            assert_eq!(
+                read(&seated, &sighted, &players),
+                builds(&[
+                    ("Rook", CaptainBuild::Unknown),
+                    ("Knight", CaptainBuild::Unknown),
+                ]),
+                "{case}"
+            );
+            assert!(
+                ship_builds_for(&seated, &sighted, &players).is_empty(),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_recording_avatar_and_each_vehicle_owner_and_team_are_read_from_the_packets() {
+        let base_player = |entity_type| {
+            PacketType::BasePlayerCreate(BasePlayerCreatePacket {
+                entity_id: EntityId::from(433_574_u32),
+                entity_type,
+                props: HashMap::new(),
+                component_data: Vec::new(),
+            })
+        };
+        let vehicle = PacketType::EntityCreate(EntityCreatePacket {
+            entity_id: EntityId::from(433_575_u32),
+            spec_idx: 0,
+            entity_type: VEHICLE_ENTITY,
+            space_id: 0,
+            vehicle_id: None,
+            position: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            rotation: Rot3 {
+                yaw: 0.0,
+                pitch: 0.0,
+                roll: 0.0,
+            },
+            state_length: 0,
+            props: HashMap::from([
+                (OWNER_PROPERTY, ArgValue::Int32(433_574)),
+                (TEAM_PROPERTY, ArgValue::Int8(1)),
+            ]),
+        });
+        let version = current_version();
+        assert_eq!(
+            sighting(&base_player(AVATAR_ENTITY), &version),
+            Some(recorded_by(433_574))
+        );
+        assert_eq!(sighting(&base_player("Account"), &version), None);
+        assert_eq!(
+            sighting(&vehicle, &version),
+            Some(created(
+                433_575,
+                Vehicle {
+                    owner: Some(433_574),
+                    team: Some(1),
+                    ..Vehicle::default()
+                }
+            ))
+        );
     }
 }

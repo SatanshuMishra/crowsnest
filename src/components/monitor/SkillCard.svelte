@@ -25,7 +25,7 @@
   const CARD_GAP = 8;
 
   const lines = $derived(visibleLines(impact));
-  const condition = $derived(impact?.condition ? conditionSentence(impact.condition) : null);
+  const condition = $derived(lines.length > 0 && impact?.condition ? conditionSentence(impact.condition) : null);
 
   function scrollingAncestor(node: HTMLElement | null): HTMLElement | null {
     if (!node) {

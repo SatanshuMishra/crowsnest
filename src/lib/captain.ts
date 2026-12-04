@@ -143,6 +143,7 @@ const CONDITIONS: Record<SkillCondition, string> = {
   consumableActive: "Applies only while a consumable is active.",
   lowBattery: "Applies only while the submarine’s battery is low.",
   damaged: "Shown at half hit points; the effect grows as the ship loses hit points.",
+  stacking: "Shown at one stack; the effect grows as stacks build up.",
   other: "Applies only in certain situations.",
 };
 

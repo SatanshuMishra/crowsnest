@@ -250,8 +250,9 @@ describe("conditionSentence", () => {
     expect(conditionSentence("other")).toBe("Applies only in certain situations.");
   });
 
-  it("explains that a hit point skill is shown at half hit points", () => {
+  it("names the level a growing effect is shown at", () => {
     expect(conditionSentence("damaged")).toBe("Shown at half hit points; the effect grows as the ship loses hit points.");
+    expect(conditionSentence("stacking")).toBe("Shown at one stack; the effect grows as stacks build up.");
   });
 });
 

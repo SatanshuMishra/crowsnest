@@ -1,7 +1,7 @@
 <script lang="ts">
   import StatCell from "./StatCell.svelte";
   import { divisionLetter, romanNumeral, shipClassBadge } from "../../lib/format";
-  import { columnValue, playerLines, type ColumnGroups } from "../../lib/team";
+  import { awaitsShipStats, columnValue, playerLines, type ColumnGroups } from "../../lib/team";
   import { highlightTier, isTiered, statTier, tierColor } from "../../lib/tiers";
   import type { Player, Settings } from "../../lib/types";
 
@@ -133,6 +133,7 @@
         tier={rated ? statTier(column.kind, value, null) : null}
         rated={rated && isTiered(column.kind)}
         colored={settings.coloredValues}
+        pending={awaitsShipStats(stats, column.scope, column.kind)}
       />
     {/each}
   {/if}

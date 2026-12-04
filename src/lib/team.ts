@@ -57,6 +57,7 @@ const SHIP_COLUMNS: readonly StatColumn[] = [
 const ACCOUNT_COLUMNS: readonly StatColumn[] = [
   { id: "accountBattles", scope: "account", kind: "battles", short: "Battles", name: "Account battles" },
   { id: "accountWinRate", scope: "account", kind: "winRate", short: "WR", name: "Account win rate" },
+  { id: "accountRating", scope: "account", kind: "personalRating", short: "PR", name: "Account personal rating" },
 ];
 
 const COMPACT_HIDDEN: ReadonlySet<StatKind> = new Set<StatKind>(["frags", "xp"]);
@@ -85,7 +86,8 @@ export function statColumns(
 ): ColumnGroups {
   const hidden = hiddenKinds(density, tableWidth);
   const ship = SHIP_COLUMNS.filter((column) => !hidden.has(column.kind) && !absent.has(column.kind));
-  return { ship, account: [...ACCOUNT_COLUMNS] };
+  const account = ACCOUNT_COLUMNS.filter((column) => !absent.has(column.kind));
+  return { ship, account };
 }
 
 const UNRECORDED: Record<StatMode, readonly StatKind[]> = {
@@ -211,6 +213,7 @@ export function averageOf(samples: readonly Sample[], method: TeamAverage): numb
 export interface TeamSummary {
   personalRating: number | null;
   shipWinRate: number | null;
+  accountPersonalRating: number | null;
   accountWinRate: number | null;
   battles: number | null;
   withStats: number;
@@ -233,6 +236,7 @@ export function summarizeTeam(players: readonly Player[], method: TeamAverage, s
   return {
     personalRating: averageOf(samplesOf(lines, "ship", "personalRating"), method),
     shipWinRate: averageOf(samplesOf(lines, "ship", "winRate"), method),
+    accountPersonalRating: averageOf(samplesOf(lines, "account", "personalRating"), method),
     accountWinRate: averageOf(samplesOf(lines, "account", "winRate"), method),
     battles: averageOf(samplesOf(lines, "account", "battles"), method === "weighted" ? "mean" : method),
     withStats: lines.length,

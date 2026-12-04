@@ -70,6 +70,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 3,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Account rating",
+        body: "The Account columns and each team’s figures now show personal rating across every ship a player has sailed.",
+        hero: { kind: "glyphs", icons: ["user"] },
+        wash: "teal",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

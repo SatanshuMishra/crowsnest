@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.3.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.2.0...v1.3.0) (2026-12-04)
+
+
+### Features
+
+* **captain:** compute what each skill changes on the ship ([bb894c0](https://github.com/SatanshuMishra/crowsnest/commit/bb894c096551023abbb3f7bfaa887131bd0b7f10))
+* **captain:** pin the captain build and skill catalog interface ([72c9e8f](https://github.com/SatanshuMishra/crowsnest/commit/72c9e8fe42a30b5ed8d7ff2a7207b49f80568e01))
+* **captain:** pin the skill impact interface ([bcf1335](https://github.com/SatanshuMishra/crowsnest/commit/bcf13350b56d8133c467493a3289ddd9e81e57de))
+* **captain:** read each captain's skills from the live replay ([eb99a7c](https://github.com/SatanshuMishra/crowsnest/commit/eb99a7c2234a958e5affb8f8510ed5211b9ee797))
+* **captain:** show upgrades and signal flags with layered values ([e8517fd](https://github.com/SatanshuMishra/crowsnest/commit/e8517fdff961ef5e9c360d37b9b3d17d721d8d09))
+* **captain:** show upgrades and signals under This battle ([793fe1b](https://github.com/SatanshuMishra/crowsnest/commit/793fe1bdf7c2a33dd87415a3c55b8159e63deb27))
+* **captain:** show what each skill changes in hover cards ([4a42dd4](https://github.com/SatanshuMishra/crowsnest/commit/4a42dd467d1de0173f5945b69e5707cccc337ff1))
+* **captain:** work out upgrades and signal flags against the full build ([abe83f5](https://github.com/SatanshuMishra/crowsnest/commit/abe83f5ee9c9f9574c7b17645130dbc928c7b489))
+* **intro:** announce captain builds on the What's new pages ([4c0ceaf](https://github.com/SatanshuMishra/crowsnest/commit/4c0ceaf20cd1dedb9ca02e4487db837e66add3f0))
+* **intro:** announce skill cards ([7eee736](https://github.com/SatanshuMishra/crowsnest/commit/7eee736569f7653bf60191a43928a6e6a2a4635d))
+* **intro:** announce upgrades and signals on the What's new pages ([9815b9a](https://github.com/SatanshuMishra/crowsnest/commit/9815b9aa6dfb53a55d076bef234a82603f903d2e))
+* **sheet:** explain stacking skills on their cards ([243e018](https://github.com/SatanshuMishra/crowsnest/commit/243e018cdd071e73c0f5773bca78815de933b93a))
+* **sheet:** show captain skills as hover cards ([892071c](https://github.com/SatanshuMishra/crowsnest/commit/892071c4fc7ca9d5e96c39e622e74655503cb143))
+* **sheet:** split the player sheet into statistics and this battle tabs ([91b8f88](https://github.com/SatanshuMishra/crowsnest/commit/91b8f88b42f2c134ab4d376f2946986e0dd48806))
+* **table:** show account personal rating in the table and team figures ([ae8874a](https://github.com/SatanshuMishra/crowsnest/commit/ae8874a673ac3ceaf2b4bb2e49978ed6b817ac2c))
+* **table:** show account personal rating in the table and team figures ([2bdfc98](https://github.com/SatanshuMishra/crowsnest/commit/2bdfc98472117e9af8d0648f4bf5d3b94851fcc2))
+
+
+### Bug Fixes
+
+* **captain:** bound the upgrade slots read from a replay ([6ae9ac1](https://github.com/SatanshuMishra/crowsnest/commit/6ae9ac15460e6077308e38b745ace23b1e19340b))
+* **captain:** cap upgrade lists from tampered replays and keep slots on a bad flag list ([0d98aa6](https://github.com/SatanshuMishra/crowsnest/commit/0d98aa64c3931da2a85b36213faf409a67d78125))
+* **captain:** keep captain builds to the recording player's team ([a9fdc85](https://github.com/SatanshuMishra/crowsnest/commit/a9fdc85981b83553db6925472aa0c729e386e9d9))
+* **captain:** read upgrade words with as_chunks for current clippy ([7f09935](https://github.com/SatanshuMishra/crowsnest/commit/7f09935737a453d8cf6113a1c7570aa6411c744e))
+* **captain:** show captain builds for your own team only ([588e740](https://github.com/SatanshuMishra/crowsnest/commit/588e740799cad318f9a1447fe2a124b23650276a))
+* **captain:** show captain builds only for the recording team ([6e2495f](https://github.com/SatanshuMishra/crowsnest/commit/6e2495fb824a736929692d2810e474b10e425245))
+* **captain:** stop rebuilding a skill catalog the game files cannot give ([e44c5ef](https://github.com/SatanshuMishra/crowsnest/commit/e44c5ef3e1fe711b3830e23077c4ce5632218458))
+* **captain:** work skill changes out again when a build changes ([9907341](https://github.com/SatanshuMishra/crowsnest/commit/9907341bc8fe2ae1eb49f873e8254017660c876c))
+* **divisions:** letter divisions once across both teams ([df9506a](https://github.com/SatanshuMishra/crowsnest/commit/df9506ad66a9ed40f437b99b68b73ae1bedcd182))
+* **sheet:** keep skill cards readable and reachable ([034f082](https://github.com/SatanshuMishra/crowsnest/commit/034f082e1e723384fd9d3ed405a065101a4ba71c))
+
 ## [1.2.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.1.0...v1.2.0) (2026-11-30)
 
 

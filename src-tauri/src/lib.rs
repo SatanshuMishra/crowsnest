@@ -1,5 +1,6 @@
 mod arena;
 mod body;
+mod captain;
 mod commands;
 mod game;
 mod model;
@@ -60,6 +61,8 @@ pub fn run() {
             commands::inspect_install,
             commands::verify_application_id,
             commands::refresh,
+            commands::captain_report,
+            commands::skill_catalog,
             commands::app_info,
             commands::open_log_folder,
         ])

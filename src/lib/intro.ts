@@ -82,6 +82,30 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 4,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Division letters",
+        body: "Every division in a battle now has a letter of its own, so allies and enemies never share one.",
+        hero: { kind: "glyphs", icons: ["users"] },
+        wash: "amber",
+      },
+    ],
+  },
+  {
+    version: 5,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Captain builds",
+        body: "Click a player on your team and choose This battle to see their captain’s skills.",
+        hero: { kind: "glyphs", icons: ["helm"] },
+        wash: "violet",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

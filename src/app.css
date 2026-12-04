@@ -36,6 +36,7 @@
   --onboarding-options-width: 22.5rem;
   --onboarding-hero: clamp(8.5rem, 30vh, 13.5rem);
   --onboarding-tile: 4.5rem;
+  --skill-tile: 2.5rem;
   --toast-width: 23.75rem;
   --toast-life: 6s;
 

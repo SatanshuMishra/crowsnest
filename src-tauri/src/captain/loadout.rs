@@ -1,0 +1,728 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File};
+use std::io::Read;
+use std::iter;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+
+use tokio::sync::{Mutex, oneshot};
+use wows_replays::ReplayFile;
+use wows_replays::analyzer::arena_scan::scan_arena_state;
+use wows_replays::packet2::{PacketType, Parser};
+use wowsunpack::data::Version;
+use wowsunpack::data::ship_config::parse_ship_config_value;
+use wowsunpack::rpc::entitydefs::EntitySpec;
+use wowsunpack::rpc::typedefs::ArgValue;
+
+use crate::arena::division::{
+    CONTAINER_MAGIC, PARSER_STACK, REPLAY_FILE_NAME, SpecCache, battle_folders,
+};
+use crate::model::{ArenaInfo, Battle, CaptainBuild, CaptainReport, Player, ShipClass};
+
+pub const REPLAY_MISSING: &str = "Crowsnest could not find this battle’s replay file.";
+pub const REPLAY_UNREADABLE: &str = "Crowsnest could not read this battle’s replay file.";
+pub const GAME_FILES_UNREADABLE: &str =
+    "Crowsnest could not read the game files for this battle’s game version.";
+pub const ROSTER_NOT_WRITTEN: &str =
+    "The game has not written this battle’s player list yet. Open this tab again in a moment.";
+
+const REPLAY_READ_LIMIT: u64 = 64 << 20;
+const VEHICLE_ENTITY: &str = "Vehicle";
+const CREW_PROPERTY: &str = "crewModifiersCompactParams";
+const SHIP_CONFIG_PROPERTY: &str = "shipConfig";
+const LEARNED_SKILLS: &str = "learnedSkills";
+
+type RawPlayer = HashMap<i64, String>;
+type LearnedSkills = Vec<Vec<u8>>;
+type Vehicles = HashMap<i64, Vehicle>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Vehicle {
+    learned: Option<LearnedSkills>,
+    ship_params_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sighting {
+    Created {
+        id: i64,
+        vehicle: Vehicle,
+    },
+    Relearned {
+        id: i64,
+        learned: Option<LearnedSkills>,
+    },
+}
+
+struct Sightings {
+    build: u32,
+    roster: Vec<RawPlayer>,
+    vehicles: Vehicles,
+}
+
+struct ReplaySource {
+    replay: PathBuf,
+    meta: Vec<u8>,
+    length: u64,
+}
+
+struct Remembered {
+    battle_id: String,
+    length: u64,
+    sightings: Arc<Sightings>,
+}
+
+#[derive(Default)]
+pub struct CaptainReader(Mutex<Option<Remembered>>);
+
+impl CaptainReader {
+    pub async fn report(
+        &self,
+        specs: Arc<SpecCache>,
+        game_root: PathBuf,
+        watch_root: PathBuf,
+        battle: Battle,
+    ) -> Result<CaptainReport, &'static str> {
+        let arena = battle.arena.clone();
+        let source = tokio::task::spawn_blocking(move || locate(&watch_root, &arena))
+            .await
+            .ok()
+            .flatten()
+            .ok_or(REPLAY_MISSING)?;
+        let mut remembered = self.0.lock().await;
+        let unchanged = remembered
+            .as_ref()
+            .filter(|memo| memo.battle_id == battle.id && memo.length == source.length)
+            .map(|memo| Arc::clone(&memo.sightings));
+        let sightings = match unchanged {
+            Some(sightings) => sightings,
+            None => {
+                let length = source.length;
+                let sightings = Arc::new(read_off_thread(specs, game_root, source).await?);
+                *remembered = Some(Remembered {
+                    battle_id: battle.id.clone(),
+                    length,
+                    sightings: Arc::clone(&sightings),
+                });
+                sightings
+            }
+        };
+        Ok(CaptainReport {
+            battle_id: battle.id.clone(),
+            build: sightings.build,
+            players: builds_in(&sightings.roster, &sightings.vehicles, &players_of(&battle)),
+        })
+    }
+}
+
+fn players_of(battle: &Battle) -> Vec<&Player> {
+    battle
+        .allies
+        .players
+        .iter()
+        .chain(&battle.enemies.players)
+        .collect()
+}
+
+fn locate(watch_root: &Path, arena: &ArenaInfo) -> Option<ReplaySource> {
+    battle_folders(watch_root, arena)
+        .into_iter()
+        .find_map(|(folder, meta)| {
+            let replay = folder.join(REPLAY_FILE_NAME);
+            let length = fs::metadata(&replay).ok()?.len();
+            Some(ReplaySource {
+                replay,
+                meta,
+                length,
+            })
+        })
+}
+
+async fn read_off_thread(
+    specs: Arc<SpecCache>,
+    game_root: PathBuf,
+    source: ReplaySource,
+) -> Result<Sightings, &'static str> {
+    let (sender, receiver) = oneshot::channel();
+    thread::Builder::new()
+        .name("captain reader".into())
+        .stack_size(PARSER_STACK)
+        .spawn(move || sender.send(read_sightings(&specs, &game_root, &source)))
+        .map_err(|_| REPLAY_UNREADABLE)?;
+    receiver.await.unwrap_or(Err(REPLAY_UNREADABLE))
+}
+
+fn read_sightings(
+    specs: &SpecCache,
+    game_root: &Path,
+    source: &ReplaySource,
+) -> Result<Sightings, &'static str> {
+    let stream = read_whole(&source.replay).ok_or(REPLAY_UNREADABLE)?;
+    let replay = replay_from(stream, &source.meta).ok_or(REPLAY_UNREADABLE)?;
+    let version =
+        Version::try_from_client_exe(&replay.meta.clientVersionFromExe).ok_or(REPLAY_UNREADABLE)?;
+    let build = version.build_number().ok_or(REPLAY_UNREADABLE)?;
+    let specs = specs
+        .specs_for(game_root, &version)
+        .ok_or(GAME_FILES_UNREADABLE)?;
+    let arena = scan_arena_state(&specs, version, &replay).ok_or(ROSTER_NOT_WRITTEN)?;
+    Ok(Sightings {
+        build,
+        roster: arena
+            .players
+            .iter()
+            .map(|player| player.raw().clone())
+            .collect(),
+        vehicles: vehicles_from(sightings_in(&specs, version, replay.packet_data())),
+    })
+}
+
+fn read_whole(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(REPLAY_READ_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+fn replay_from(stream: Vec<u8>, meta: &[u8]) -> Option<ReplayFile> {
+    if stream.starts_with(&CONTAINER_MAGIC) {
+        ReplayFile::from_partial_bytes(&stream).ok()
+    } else {
+        ReplayFile::from_decrypted_parts(meta.to_vec(), stream).ok()
+    }
+}
+
+fn sightings_in(specs: &[EntitySpec], version: Version, packets: &[u8]) -> Vec<Sighting> {
+    let mut parser = Parser::with_version(specs, version);
+    let mut remaining = packets;
+    iter::from_fn(|| {
+        (!remaining.is_empty())
+            .then(|| parser.parse_packet(&mut remaining).ok())
+            .flatten()
+    })
+    .filter_map(|packet| sighting(&packet.payload, &version))
+    .collect()
+}
+
+fn sighting(payload: &PacketType<'_, '_>, version: &Version) -> Option<Sighting> {
+    match payload {
+        PacketType::EntityCreate(created) if created.entity_type == VEHICLE_ENTITY => {
+            Some(Sighting::Created {
+                id: i64::from(created.entity_id.raw()),
+                vehicle: Vehicle {
+                    learned: created.props.get(CREW_PROPERTY).and_then(learned_skills),
+                    ship_params_id: created
+                        .props
+                        .get(SHIP_CONFIG_PROPERTY)
+                        .and_then(|config| parse_ship_config_value(config, version))
+                        .map(|config| config.ship_params_id().raw()),
+                },
+            })
+        }
+        PacketType::EntityProperty(changed) if changed.property == CREW_PROPERTY => {
+            Some(Sighting::Relearned {
+                id: i64::from(changed.entity_id.raw()),
+                learned: learned_skills(&changed.value),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn learned_skills(value: &ArgValue<'_>) -> Option<LearnedSkills> {
+    let fields = match value {
+        ArgValue::FixedDict(fields) | ArgValue::NullableFixedDict(Some(fields)) => fields,
+        _ => return None,
+    };
+    let per_class = fields.get(LEARNED_SKILLS)?.array_ref()?;
+    Some(
+        per_class
+            .iter()
+            .map(|skills| {
+                skills
+                    .array_ref()
+                    .map(|ids| {
+                        ids.iter()
+                            .filter_map(|id| id.uint_8_ref().copied())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect(),
+    )
+}
+
+fn vehicles_from(sightings: impl IntoIterator<Item = Sighting>) -> Vehicles {
+    sightings
+        .into_iter()
+        .fold(Vehicles::new(), |vehicles, sighting| match sighting {
+            Sighting::Created { id, vehicle } => {
+                let merged = match vehicles.get(&id).cloned() {
+                    Some(known) => Vehicle {
+                        learned: newer_skills(known.learned, vehicle.learned),
+                        ship_params_id: vehicle.ship_params_id.or(known.ship_params_id),
+                    },
+                    None => vehicle,
+                };
+                with_vehicle(vehicles, id, merged)
+            }
+            Sighting::Relearned { id, learned } => match vehicles.get(&id).cloned() {
+                Some(known) => {
+                    let relearned = Vehicle {
+                        learned: newer_skills(known.learned, learned),
+                        ..known
+                    };
+                    with_vehicle(vehicles, id, relearned)
+                }
+                None => vehicles,
+            },
+        })
+}
+
+fn newer_skills(
+    earlier: Option<LearnedSkills>,
+    later: Option<LearnedSkills>,
+) -> Option<LearnedSkills> {
+    match later {
+        Some(later) if later.iter().any(|skills| !skills.is_empty()) => Some(later),
+        later => earlier.or(later),
+    }
+}
+
+fn with_vehicle(vehicles: Vehicles, id: i64, vehicle: Vehicle) -> Vehicles {
+    vehicles.into_iter().chain([(id, vehicle)]).collect()
+}
+
+fn builds_in(
+    roster: &[RawPlayer],
+    vehicles: &Vehicles,
+    players: &[&Player],
+) -> BTreeMap<String, CaptainBuild> {
+    let quoted: HashMap<String, &str> = players
+        .iter()
+        .map(|player| (format!("{:?}", player.name), player.name.as_str()))
+        .collect();
+    let named: Vec<(&str, &RawPlayer)> = roster
+        .iter()
+        .filter_map(|raw| Some((name_in(raw, &quoted)?, raw)))
+        .collect();
+    players
+        .iter()
+        .filter(|player| player.relation.is_friendly())
+        .map(|player| {
+            let seats = players
+                .iter()
+                .filter(|other| other.name == player.name)
+                .count();
+            let entries: Vec<&RawPlayer> = named
+                .iter()
+                .filter(|(name, _)| *name == player.name)
+                .map(|(_, raw)| *raw)
+                .collect();
+            let build = match (seats, entries.as_slice()) {
+                (1, [entry]) => build_of(player, entry, vehicles),
+                _ => CaptainBuild::Unknown,
+            };
+            (player.name.clone(), build)
+        })
+        .collect()
+}
+
+fn build_of(player: &Player, entry: &RawPlayer, vehicles: &Vehicles) -> CaptainBuild {
+    let ids: BTreeSet<i64> = entry
+        .values()
+        .map(String::as_str)
+        .filter_map(integer)
+        .filter(|id| vehicles.contains_key(id))
+        .collect();
+    let matched: Vec<&Vehicle> = ids.iter().filter_map(|id| vehicles.get(id)).collect();
+    match matched.as_slice() {
+        [vehicle] => learned_by(player, vehicle),
+        _ => CaptainBuild::Unknown,
+    }
+}
+
+fn learned_by(player: &Player, vehicle: &Vehicle) -> CaptainBuild {
+    let sails_this_ship = vehicle.ship_params_id.is_none_or(|id| id == player.ship_id);
+    let skills = player
+        .ship
+        .as_ref()
+        .and_then(|ship| class_slot(ship.class))
+        .zip(vehicle.learned.as_ref())
+        .and_then(|(slot, learned)| learned.get(slot));
+    match skills {
+        Some(skills) if sails_this_ship => CaptainBuild::Learned {
+            skills: skills.clone(),
+        },
+        _ => CaptainBuild::Unknown,
+    }
+}
+
+fn class_slot(class: ShipClass) -> Option<usize> {
+    match class {
+        ShipClass::AirCarrier => Some(0),
+        ShipClass::Battleship => Some(1),
+        ShipClass::Cruiser => Some(2),
+        ShipClass::Destroyer => Some(3),
+        ShipClass::Submarine => Some(5),
+        ShipClass::Unknown => None,
+    }
+}
+
+fn name_in<'a>(raw: &RawPlayer, names: &HashMap<String, &'a str>) -> Option<&'a str> {
+    raw.iter()
+        .filter_map(|(index, value)| Some((*index, *names.get(quoted_text(value)?)?)))
+        .min_by_key(|(index, _)| *index)
+        .map(|(_, name)| name)
+}
+
+fn quoted_text(value: &str) -> Option<&str> {
+    let inner = value.strip_prefix("String(")?;
+    let start = inner.find('"')?;
+    let end = inner.rfind('"')?;
+    (end > start).then(|| &inner[start..=end])
+}
+
+fn integer(value: &str) -> Option<i64> {
+    value.strip_prefix("I64(")?.strip_suffix(')')?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use pickled::Value;
+
+    use super::*;
+    use crate::model::{PlayerStats, Relation, Ship};
+
+    const SHIP_ID: u64 = 4_181_895_088;
+    const NAME_AT: i64 = 26;
+    const VEHICLE_AT: i64 = NAME_AT + 9;
+    const CRUISER_BUILD: [&[u8]; 6] = [&[], &[], &[3, 8, 12, 17, 23, 25, 27, 47], &[], &[], &[]];
+
+    fn pickled(value: Value) -> String {
+        format!("{value:?}")
+    }
+
+    fn roster_entry(name: &str, fields: &[(i64, i64)]) -> RawPlayer {
+        (0..40)
+            .map(|index| (index, pickled(Value::I64(1000 + index))))
+            .chain([(NAME_AT, pickled(Value::String(name.to_string().into())))])
+            .chain(
+                fields
+                    .iter()
+                    .map(|(index, value)| (*index, pickled(Value::I64(*value)))),
+            )
+            .collect()
+    }
+
+    fn seated(name: &str, vehicle_id: i64) -> RawPlayer {
+        roster_entry(name, &[(VEHICLE_AT, vehicle_id)])
+    }
+
+    fn sailing(ship: Option<Ship>, name: &str, relation: Relation) -> Player {
+        Player {
+            name: name.into(),
+            relation,
+            clan_tag: None,
+            ship,
+            ship_id: SHIP_ID,
+            expected: None,
+            division: None,
+            stats: PlayerStats::Pending,
+        }
+    }
+
+    fn player(name: &str, relation: Relation, class: ShipClass) -> Player {
+        let ship = Ship {
+            id: SHIP_ID,
+            name: "Hawaii".into(),
+            tier: 10,
+            class,
+            nation: "usa".into(),
+            is_premium: false,
+            is_special: false,
+        };
+        sailing(Some(ship), name, relation)
+    }
+
+    fn vehicle_with(per_class: [&[u8]; 6]) -> Vehicle {
+        Vehicle {
+            learned: Some(per_class.iter().map(|skills| skills.to_vec()).collect()),
+            ship_params_id: Some(SHIP_ID),
+        }
+    }
+
+    fn vehicles(pairs: &[(i64, Vehicle)]) -> Vehicles {
+        pairs.iter().cloned().collect()
+    }
+
+    fn read(
+        roster: &[RawPlayer],
+        vehicles: &Vehicles,
+        players: &[Player],
+    ) -> BTreeMap<String, CaptainBuild> {
+        let borrowed: Vec<&Player> = players.iter().collect();
+        builds_in(roster, vehicles, &borrowed)
+    }
+
+    fn builds(pairs: &[(&str, CaptainBuild)]) -> BTreeMap<String, CaptainBuild> {
+        pairs
+            .iter()
+            .map(|(name, build)| ((*name).to_string(), build.clone()))
+            .collect()
+    }
+
+    fn learned(skills: &[u8]) -> CaptainBuild {
+        CaptainBuild::Learned {
+            skills: skills.to_vec(),
+        }
+    }
+
+    fn skill_ids(ids: &[u8]) -> ArgValue<'static> {
+        ArgValue::Array(ids.iter().copied().map(ArgValue::Uint8).collect())
+    }
+
+    #[test]
+    fn learned_skills_are_read_for_each_ship_class_from_the_crew_parameters() {
+        let parameters = ArgValue::FixedDict(HashMap::from([
+            ("paramsId", ArgValue::Uint32(4_293_044_208)),
+            ("isInAdaption", ArgValue::Uint8(0)),
+            (
+                LEARNED_SKILLS,
+                ArgValue::Array(vec![
+                    skill_ids(&[1]),
+                    skill_ids(&[]),
+                    skill_ids(&[3, 8]),
+                    skill_ids(&[4]),
+                    skill_ids(&[]),
+                    skill_ids(&[9]),
+                ]),
+            ),
+        ]));
+        assert_eq!(
+            learned_skills(&parameters),
+            Some(vec![vec![1], vec![], vec![3, 8], vec![4], vec![], vec![9]])
+        );
+    }
+
+    #[test]
+    fn crew_parameters_without_a_skill_list_read_as_unknown() {
+        let without = ArgValue::FixedDict(HashMap::from([("paramsId", ArgValue::Uint32(1))]));
+        assert_eq!(learned_skills(&without), None);
+        assert_eq!(learned_skills(&ArgValue::Uint8(0)), None);
+    }
+
+    #[test]
+    fn a_later_skill_list_replaces_the_one_the_vehicle_was_created_with() {
+        let created = Sighting::Created {
+            id: 7,
+            vehicle: vehicle_with([&[], &[], &[1], &[], &[], &[]]),
+        };
+        let relearned = Sighting::Relearned {
+            id: 7,
+            learned: Some(vec![vec![], vec![], vec![2, 5]]),
+        };
+        let expected = Vehicle {
+            learned: Some(vec![vec![], vec![], vec![2, 5]]),
+            ship_params_id: Some(SHIP_ID),
+        };
+        assert_eq!(
+            vehicles_from([created, relearned]),
+            vehicles(&[(7, expected)])
+        );
+    }
+
+    #[test]
+    fn an_empty_or_missing_later_skill_list_keeps_the_skills_already_seen() {
+        let original = vehicle_with(CRUISER_BUILD);
+        let sightings = [
+            Sighting::Created {
+                id: 7,
+                vehicle: original.clone(),
+            },
+            Sighting::Relearned {
+                id: 7,
+                learned: Some(vec![vec![]; 6]),
+            },
+            Sighting::Relearned {
+                id: 7,
+                learned: None,
+            },
+            Sighting::Created {
+                id: 7,
+                vehicle: Vehicle::default(),
+            },
+        ];
+        assert_eq!(vehicles_from(sightings), vehicles(&[(7, original)]));
+    }
+
+    #[test]
+    fn a_skill_list_for_a_vehicle_never_created_is_ignored() {
+        let stray = Sighting::Relearned {
+            id: 7,
+            learned: Some(vec![vec![1]]),
+        };
+        assert_eq!(vehicles_from([stray]), Vehicles::new());
+    }
+
+    #[test]
+    fn each_player_gets_the_skills_of_the_vehicle_their_roster_entry_names() {
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("Knight", Relation::Ally, ShipClass::Cruiser),
+        ];
+        let roster = [seated("Rook", 500_101), seated("Knight", 500_202)];
+        let sighted = vehicles(&[
+            (500_101, vehicle_with(CRUISER_BUILD)),
+            (500_202, vehicle_with([&[], &[], &[4, 6], &[], &[], &[]])),
+        ]);
+        assert_eq!(
+            read(&roster, &sighted, &players),
+            builds(&[
+                ("Rook", learned(&[3, 8, 12, 17, 23, 25, 27, 47])),
+                ("Knight", learned(&[4, 6])),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_vehicle_id_is_found_wherever_the_game_version_puts_it() {
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("Bishop", Relation::Ally, ShipClass::Cruiser),
+        ];
+        let roster = [
+            roster_entry("Rook", &[(NAME_AT + 8, 500_101)]),
+            roster_entry("Bishop", &[(NAME_AT + 9, 500_102)]),
+        ];
+        let sighted = vehicles(&[
+            (500_101, vehicle_with(CRUISER_BUILD)),
+            (500_102, vehicle_with([&[], &[], &[5], &[], &[], &[]])),
+        ]);
+        assert_eq!(
+            read(&roster, &sighted, &players),
+            builds(&[
+                ("Rook", learned(&[3, 8, 12, 17, 23, 25, 27, 47])),
+                ("Bishop", learned(&[5])),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_roster_entry_naming_two_created_vehicles_reads_as_unknown() {
+        let players = [player("Rook", Relation::Me, ShipClass::Cruiser)];
+        let roster = [roster_entry(
+            "Rook",
+            &[(VEHICLE_AT, 500_101), (VEHICLE_AT + 3, 500_102)],
+        )];
+        let sighted = vehicles(&[
+            (500_101, vehicle_with(CRUISER_BUILD)),
+            (500_102, vehicle_with(CRUISER_BUILD)),
+        ]);
+        assert_eq!(
+            read(&roster, &sighted, &players),
+            builds(&[("Rook", CaptainBuild::Unknown)])
+        );
+    }
+
+    #[test]
+    fn an_enemy_captain_is_never_reported_even_once_its_ship_has_been_seen() {
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("King", Relation::Enemy, ShipClass::Cruiser),
+            player("Queen", Relation::Enemy, ShipClass::Destroyer),
+        ];
+        let roster = [
+            seated("Rook", 500_101),
+            seated("King", 500_202),
+            seated("Queen", 500_203),
+        ];
+        let sighted = vehicles(&[
+            (500_101, vehicle_with(CRUISER_BUILD)),
+            (500_202, vehicle_with(CRUISER_BUILD)),
+        ]);
+        assert_eq!(
+            read(&roster, &sighted, &players),
+            builds(&[("Rook", learned(&[3, 8, 12, 17, 23, 25, 27, 47]))])
+        );
+    }
+
+    #[test]
+    fn an_ally_whose_vehicle_was_never_created_reads_as_unknown() {
+        let players = [player("Bishop", Relation::Ally, ShipClass::Destroyer)];
+        assert_eq!(
+            read(&[seated("Bishop", 500_102)], &Vehicles::new(), &players),
+            builds(&[("Bishop", CaptainBuild::Unknown)])
+        );
+    }
+
+    #[test]
+    fn a_player_missing_from_the_roster_reads_as_unknown() {
+        let players = [player("Knight", Relation::Ally, ShipClass::Cruiser)];
+        let sighted = vehicles(&[(500_202, vehicle_with(CRUISER_BUILD))]);
+        assert_eq!(
+            read(&[seated("Stranger", 500_202)], &sighted, &players),
+            builds(&[("Knight", CaptainBuild::Unknown)])
+        );
+    }
+
+    #[test]
+    fn players_sharing_a_name_read_as_unknown() {
+        let players = [
+            player(":Pohl:", Relation::Ally, ShipClass::Cruiser),
+            player(":Pohl:", Relation::Ally, ShipClass::Cruiser),
+        ];
+        let sighted = vehicles(&[(500_202, vehicle_with(CRUISER_BUILD))]);
+        assert_eq!(
+            read(&[seated(":Pohl:", 500_202)], &sighted, &players),
+            builds(&[(":Pohl:", CaptainBuild::Unknown)])
+        );
+    }
+
+    #[test]
+    fn the_skills_shown_are_those_for_the_class_of_ship_sailed_in_this_battle() {
+        let roster = [seated("Rook", 500_101)];
+        let sighted = vehicles(&[(500_101, vehicle_with([&[1], &[2], &[3], &[4], &[5], &[6]]))]);
+        for (class, expected) in [
+            (ShipClass::AirCarrier, learned(&[1])),
+            (ShipClass::Battleship, learned(&[2])),
+            (ShipClass::Cruiser, learned(&[3])),
+            (ShipClass::Destroyer, learned(&[4])),
+            (ShipClass::Submarine, learned(&[6])),
+            (ShipClass::Unknown, CaptainBuild::Unknown),
+        ] {
+            let players = [player("Rook", Relation::Me, class)];
+            assert_eq!(
+                read(&roster, &sighted, &players),
+                builds(&[("Rook", expected)]),
+                "{class:?}"
+            );
+        }
+        let unlisted_ship = [sailing(None, "Rook", Relation::Me)];
+        assert_eq!(
+            read(&roster, &sighted, &unlisted_ship),
+            builds(&[("Rook", CaptainBuild::Unknown)])
+        );
+    }
+
+    #[test]
+    fn a_vehicle_sailing_another_ship_than_the_arena_lists_reads_as_unknown() {
+        let players = [player("Rook", Relation::Me, ShipClass::Cruiser)];
+        let elsewhere = Vehicle {
+            ship_params_id: Some(SHIP_ID + 1),
+            ..vehicle_with(CRUISER_BUILD)
+        };
+        assert_eq!(
+            read(
+                &[seated("Rook", 500_101)],
+                &vehicles(&[(500_101, elsewhere)]),
+                &players
+            ),
+            builds(&[("Rook", CaptainBuild::Unknown)])
+        );
+    }
+}

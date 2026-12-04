@@ -1,32 +1,20 @@
+<script lang="ts" module>
+  type SheetTab = "statistics" | "battle";
+
+  let rememberedTab: SheetTab = "statistics";
+</script>
+
 <script lang="ts">
   import { openUrl } from "@tauri-apps/plugin-opener";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import IconButton from "../ui/IconButton.svelte";
-  import StatCell from "./StatCell.svelte";
-  import {
-    fallbackReason,
-    formatWinRate,
-    MISSING,
-    RANDOM_SOURCE,
-    romanNumeral,
-    shipClassBadge,
-    sourceTag,
-    statModeBattles,
-    type StatKind,
-  } from "../../lib/format";
+  import CaptainBuild from "./CaptainBuild.svelte";
+  import PlayerStatistics from "./PlayerStatistics.svelte";
+  import { showsCaptainBuild } from "../../lib/captain";
+  import { MISSING, RANDOM_SOURCE, romanNumeral, shipClassBadge } from "../../lib/format";
   import { playerLinks } from "../../lib/links";
-  import {
-    absentKinds,
-    awaitsShipStats,
-    lineValue,
-    sheetSplits,
-    splitNote,
-    type Split,
-    type StatScope,
-  } from "../../lib/team";
-  import { statTier, tiersApply } from "../../lib/tiers";
-  import type { ExpectedStats, Player, Region, Relation, Settings, StatLine, StatSource } from "../../lib/types";
+  import type { Player, Region, Relation, Settings, StatSource } from "../../lib/types";
 
   interface Props {
     player: Player | null;
@@ -34,6 +22,7 @@
     settings: Settings;
     source?: StatSource;
     playing?: string;
+    battleId?: string | null;
     onclose: () => void;
   }
 
@@ -43,11 +32,13 @@
     settings,
     source = RANDOM_SOURCE,
     playing = MISSING,
+    battleId = null,
     onclose,
   }: Props = $props();
   const id = $props.id();
 
   let player = $state.raw<Player | null>(null);
+  let tab = $state<SheetTab>(rememberedTab);
 
   $effect.pre(() => {
     if (requested) {
@@ -56,32 +47,12 @@
   });
 
   let dialog = $state<HTMLDialogElement>();
+  let tablist = $state<HTMLElement>();
   let linkError = $state<string | null>(null);
 
-  interface LineColumn {
-    id: string;
-    name: string;
-    title: string;
-    spoken: string;
-    scope: StatScope;
-    line: StatLine | null;
-    expected: ExpectedStats | null;
-  }
-
-  interface LineGroup {
-    id: string;
-    name: string;
-    pending: boolean;
-    columns: LineColumn[];
-  }
-
-  const ALL_ROWS: ReadonlyArray<{ kind: StatKind; name: string }> = [
-    { kind: "battles", name: "Battles" },
-    { kind: "winRate", name: "Win rate" },
-    { kind: "personalRating", name: "Personal rating" },
-    { kind: "damage", name: "Average damage" },
-    { kind: "frags", name: "Average frags" },
-    { kind: "xp", name: "Average experience" },
+  const TABS: ReadonlyArray<{ id: SheetTab; name: string }> = [
+    { id: "statistics", name: "Detailed statistics" },
+    { id: "battle", name: "This battle" },
   ];
 
   const RELATIONS: Record<Relation, string> = {
@@ -90,62 +61,10 @@
     enemy: "Enemy",
   };
 
-  const ACCOUNT_RATED: ReadonlySet<StatKind> = new Set<StatKind>(["winRate", "personalRating"]);
-  const RATIO_RATED: ReadonlySet<StatKind> = new Set<StatKind>(["damage", "frags"]);
-
-  const rated = $derived(tiersApply(source));
-  const splits = $derived(sheetSplits(source.mode));
-  const absent = $derived(absentKinds(source));
-  const rows = $derived(ALL_ROWS.filter((row) => !absent.has(row.kind)));
-  const note = $derived(splitNote(source.mode));
-  const reason = $derived(fallbackReason(source, playing));
-  const tag = $derived(sourceTag(source));
-  const battlesName = $derived(statModeBattles(source.mode));
   const stats = $derived(player?.stats ?? null);
+  const tabbed = $derived(player !== null && showsCaptainBuild(player.relation));
   const badge = $derived(player?.ship ? shipClassBadge(player.ship.class) : null);
   const links = $derived(player ? playerLinks(region, player.stats, player.name) : []);
-  const groups = $derived.by<LineGroup[]>(() => {
-    if (!player || stats?.kind !== "loaded") {
-      return [];
-    }
-    const account: LineGroup = {
-      id: "account",
-      name: "Account",
-      pending: false,
-      columns: columnsFor(
-        "account",
-        { all: stats.overall, solo: stats.overallSolo, div2: stats.overallDiv2, div3: stats.overallDiv3 },
-        null,
-      ),
-    };
-    const ship: LineGroup = {
-      id: "ship",
-      name: "This ship",
-      pending: stats.shipState === "pending",
-      columns: columnsFor(
-        "ship",
-        { all: stats.ship, solo: stats.shipSolo, div2: stats.shipDiv2, div3: stats.shipDiv3 },
-        player.expected,
-      ),
-    };
-    return stats.ship !== null || ship.pending ? [account, ship] : [account];
-  });
-
-  function columnsFor(
-    group: StatScope,
-    lines: Record<Split, StatLine | null>,
-    expected: ExpectedStats | null,
-  ): LineColumn[] {
-    return splits.map((split) => ({
-      id: `${group}-${split.id}`,
-      name: split.name,
-      title: split.title,
-      spoken: split.spoken,
-      scope: group,
-      line: lines[split.id],
-      expected,
-    }));
-  }
 
   $effect(() => {
     if (!dialog) {
@@ -176,6 +95,40 @@
     }
   }
 
+  function choose(next: SheetTab) {
+    tab = next;
+    rememberedTab = next;
+  }
+
+  function tabIndexFor(key: string, current: number): number | null {
+    switch (key) {
+      case "ArrowRight":
+        return (current + 1) % TABS.length;
+      case "ArrowLeft":
+        return (current - 1 + TABS.length) % TABS.length;
+      case "Home":
+        return 0;
+      case "End":
+        return TABS.length - 1;
+      default:
+        return null;
+    }
+  }
+
+  function onTabKeydown(event: KeyboardEvent) {
+    const target = tabIndexFor(
+      event.key,
+      TABS.findIndex((item) => item.id === tab),
+    );
+    const next = target === null ? undefined : TABS[target];
+    if (!next) {
+      return;
+    }
+    event.preventDefault();
+    choose(next.id);
+    tablist?.querySelector<HTMLElement>(`[data-tab="${next.id}"]`)?.focus();
+  }
+
   async function follow(url: string) {
     linkError = null;
     try {
@@ -183,14 +136,6 @@
     } catch (error) {
       linkError = `The link could not be opened: ${String(error)}`;
     }
-  }
-
-  function isRated(column: LineColumn, kind: StatKind): boolean {
-    return rated && (ACCOUNT_RATED.has(kind) || (column.expected !== null && RATIO_RATED.has(kind)));
-  }
-
-  function loading(column: LineColumn, kind: StatKind | null): boolean {
-    return stats !== null && awaitsShipStats(stats, column.scope, kind);
   }
 </script>
 
@@ -219,91 +164,52 @@
           <IconButton icon="close" label="Close player details" autofocus onclick={close} />
         </header>
 
-        {#if stats.kind === "loaded"}
-          {#each groups as group (group.id)}
-            <table class="lines">
-              <caption>
-                {group.name}{#if tag}<span class="qualifier">{tag}</span>{/if}
-              </caption>
-              <thead>
-                <tr>
-                  <td></td>
-                  {#each group.columns as column (column.id)}
-                    <th scope="col" class="num" title={column.title}>{column.name}</th>
-                  {/each}
-                </tr>
-              </thead>
-              <tbody>
-                {#each rows as row (row.kind)}
-                  <tr>
-                    <th scope="row">{row.name}</th>
-                    {#each group.columns as column (column.id)}
-                      {@const value = column.line ? lineValue(column.line, row.kind) : null}
-                      <StatCell
-                        kind={row.kind}
-                        label="{row.name}, {group.name.toLowerCase()}, {column.spoken}"
-                        {value}
-                        tier={rated ? statTier(row.kind, value, column.expected) : null}
-                        rated={isRated(column, row.kind)}
-                        colored={settings.coloredValues}
-                        pending={loading(column, row.kind)}
-                      />
-                    {/each}
-                  </tr>
-                {/each}
-                <tr>
-                  <th scope="row">Survival rate</th>
-                  {#each group.columns as column (column.id)}
-                    {#if loading(column, null)}
-                      <StatCell
-                        kind="winRate"
-                        label="Survival rate, {group.name.toLowerCase()}, {column.spoken}"
-                        rated={false}
-                        pending
-                      />
-                    {:else}
-                      <td class="num plain">{formatWinRate(column.line?.survivalRate)}</td>
-                    {/if}
-                  {/each}
-                </tr>
-              </tbody>
-            </table>
-          {/each}
-          {#if stats.shipState === "unavailable"}
-            <p class="note">Wargaming did not return ship statistics for this player. Press Refresh to try again.</p>
-          {:else if stats.shipState === "ready" && stats.ship === null}
-            <p class="note">This player has no {battlesName} in this ship yet.</p>
-          {/if}
-          {#if reason}
-            <p class="note">{reason}</p>
-          {/if}
-          <p class="note">
-            {#if note}{note}{/if}
-            {#if rated}
-              Personal rating uses expected values from wows-numbers.com.
-            {:else}
-              Values are not rated, because tiers and personal rating measure battles against other players.
+        {#if tabbed}
+          <div class="tabs" role="tablist" aria-label="Player details" bind:this={tablist}>
+            {#each TABS as item (item.id)}
+              <button
+                type="button"
+                role="tab"
+                id="{id}-tab-{item.id}"
+                data-tab={item.id}
+                aria-selected={tab === item.id}
+                aria-controls="{id}-panel-{item.id}"
+                tabindex={tab === item.id ? 0 : -1}
+                onclick={() => choose(item.id)}
+                onkeydown={onTabKeydown}
+              >
+                <span class="tab-label" data-label={item.name}>{item.name}</span>
+              </button>
+            {/each}
+          </div>
+
+          <div
+            class="tabpanel"
+            role="tabpanel"
+            id="{id}-panel-statistics"
+            aria-labelledby="{id}-tab-statistics"
+            tabindex="0"
+            hidden={tab !== "statistics"}
+          >
+            {#if tab === "statistics"}
+              <PlayerStatistics {player} {settings} {source} {playing} />
             {/if}
-            {#if absent.has("damage")}
-              Wargaming keeps no damage or frags for {battlesName}.
+          </div>
+
+          <div
+            class="tabpanel"
+            role="tabpanel"
+            id="{id}-panel-battle"
+            aria-labelledby="{id}-tab-battle"
+            tabindex="0"
+            hidden={tab !== "battle"}
+          >
+            {#if tab === "battle"}
+              <CaptainBuild {player} {battleId} active={requested !== null} />
             {/if}
-          </p>
-        {:else if stats.kind === "pending"}
-          <p class="state" aria-busy="true">Loading statistics from Wargaming.</p>
-        {:else if stats.kind === "bot"}
-          <p class="state">This is a bot. Bots have no statistics.</p>
-        {:else if stats.kind === "hidden"}
-          <p class="state with-icon">
-            <Icon name="eyeOff" />
-            This player has hidden their profile, so Wargaming shares no statistics for it.
-          </p>
-        {:else if stats.kind === "notFound"}
-          <p class="state">Wargaming has no account with this name on this server.</p>
-        {:else if stats.kind === "failed"}
-          <p class="state with-icon error">
-            <Icon name="error" />
-            <span>Statistics are unavailable: {stats.reason}</span>
-          </p>
+          </div>
+        {:else}
+          <PlayerStatistics {player} {settings} {source} {playing} />
         {/if}
 
         {#if links.length > 0}
@@ -429,100 +335,51 @@
     margin-left: var(--space-1);
   }
 
-  .lines {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
-  .lines caption {
-    padding-bottom: var(--space-2);
-    font-size: var(--fs-md);
-    text-align: left;
-  }
-
-  .lines th {
-    padding: 0 var(--cell-pad);
+  .tabs {
+    display: flex;
+    gap: var(--space-4);
     border-bottom: 1px solid var(--border);
+  }
+
+  .tabs button {
+    min-height: var(--target-min);
+    padding: var(--space-2) 0;
+    border: 0;
+    background: none;
     color: var(--text-muted);
-    font-size: var(--fs-sm);
-    font-weight: var(--weight-regular);
-    text-align: left;
-    white-space: nowrap;
-  }
-
-  .lines th:first-child {
-    padding-left: 0;
-  }
-
-  .qualifier {
-    margin-left: var(--space-1);
-    color: var(--text-faint);
-  }
-
-  .qualifier::before {
-    content: "·" / ", ";
-    margin-right: var(--space-1);
-  }
-
-  .lines thead th {
-    padding-bottom: var(--space-2);
-    border-bottom-color: var(--border-strong);
-    font-size: var(--fs-xs);
-    text-align: right;
-  }
-
-  .lines thead td {
-    border-bottom: 1px solid var(--border-strong);
-  }
-
-  .lines tr {
-    height: var(--row-height);
-  }
-
-  .lines :global(td) {
     font-size: var(--fs-md);
+    cursor: pointer;
+    transition:
+      color var(--duration-fast) var(--ease-out),
+      box-shadow var(--duration-fast) var(--ease-out);
   }
 
-  .lines :global(td:last-child) {
-    padding-right: 0;
+  .tabs button:hover {
+    color: var(--text);
   }
 
-  .plain {
-    padding: 0 var(--cell-pad);
-    border-bottom: 1px solid var(--border);
-    text-align: right;
-    white-space: nowrap;
+  .tabs button[aria-selected="true"] {
+    color: var(--text);
+    font-weight: var(--weight-strong);
+    box-shadow: inset 0 -2px 0 var(--text);
+  }
+
+  .tab-label {
+    display: inline-grid;
+  }
+
+  .tab-label::after {
+    content: attr(data-label) / "";
+    height: 0;
+    overflow: hidden;
+    font-weight: var(--weight-strong);
+    visibility: hidden;
   }
 
   .note {
     margin: 0;
     color: var(--text-muted);
     font-size: var(--fs-sm);
-  }
-
-  .state {
-    margin: 0;
-    color: var(--text-muted);
-    font-size: var(--fs-md);
-  }
-
-  .with-icon {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-  }
-
-  .with-icon :global(svg) {
-    flex: none;
-    margin-top: 0.125em;
-  }
-
-  .error {
-    color: var(--text);
-  }
-
-  .error :global(svg) {
-    color: var(--danger);
   }
 
   .links {

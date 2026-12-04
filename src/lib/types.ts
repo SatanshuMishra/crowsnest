@@ -175,6 +175,7 @@ export type SkillCondition =
   | "consumableActive"
   | "lowBattery"
   | "damaged"
+  | "stacking"
   | "other";
 
 export interface SkillImpact {

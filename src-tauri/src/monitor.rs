@@ -11,12 +11,13 @@ use tauri::{AppHandle, Emitter};
 use crate::arena::division::{self, Divisions, SpecCache};
 use crate::arena::watch::{ArenaEvent, ArenaWatcher};
 use crate::captain::catalog::SkillCatalogs;
+use crate::captain::impact::SkillImpacts;
 use crate::captain::loadout::{self, CaptainReader};
 use crate::game::{config, install};
 use crate::model::{
-    ArenaInfo, ArenaVehicle, Battle, CaptainReport, GameInstall, InstallSource, Notice,
-    NoticeLevel, Phase, Player, PlayerStats, Region, ShipStatsState, SkillCatalog, Snapshot,
-    StatLine, StatMode, StatSource, Team, Totals,
+    ArenaInfo, ArenaVehicle, Battle, CaptainImpacts, CaptainReport, GameInstall, InstallSource,
+    Notice, NoticeLevel, Phase, Player, PlayerStats, Region, ShipStatsState, SkillCatalog,
+    Snapshot, StatLine, StatMode, StatSource, Team, Totals,
 };
 use crate::modes;
 use crate::rating::expected::ExpectedValues;
@@ -97,9 +98,16 @@ struct Shared {
     specs: Arc<SpecCache>,
     skills: SkillCatalogs,
     captains: CaptainReader,
+    impacts: SkillImpacts,
     client: Mutex<Option<SharedClient>>,
     catalog: tokio::sync::Mutex<CatalogCache>,
     expected: tokio::sync::Mutex<ExpectedCache>,
+}
+
+struct CaptainSources {
+    battle: Battle,
+    game_root: PathBuf,
+    watch_root: PathBuf,
 }
 
 #[derive(Clone)]
@@ -126,6 +134,7 @@ impl Monitor {
             specs: Arc::new(SpecCache::default()),
             skills: SkillCatalogs::default(),
             captains: CaptainReader::default(),
+            impacts: SkillImpacts::default(),
             client: Mutex::new(None),
             catalog: tokio::sync::Mutex::new(CatalogCache::default()),
             expected: tokio::sync::Mutex::new(ExpectedCache::Empty),
@@ -172,6 +181,42 @@ impl Monitor {
     }
 
     pub async fn captain_report(&self) -> Result<CaptainReport, String> {
+        let CaptainSources {
+            battle,
+            game_root,
+            watch_root,
+        } = self.captain_sources()?;
+        self.0
+            .captains
+            .report(Arc::clone(&self.0.specs), game_root, watch_root, battle)
+            .await
+            .map_err(str::to_owned)
+    }
+
+    pub async fn captain_impacts(&self) -> Result<CaptainImpacts, String> {
+        let CaptainSources {
+            battle,
+            game_root,
+            watch_root,
+        } = self.captain_sources()?;
+        let builds = self
+            .0
+            .captains
+            .ship_builds(
+                Arc::clone(&self.0.specs),
+                game_root.clone(),
+                watch_root,
+                battle,
+            )
+            .await?;
+        self.0
+            .impacts
+            .impacts(game_root, builds)
+            .await
+            .map_err(str::to_owned)
+    }
+
+    fn captain_sources(&self) -> Result<CaptainSources, &'static str> {
         let Snapshot {
             battle, install, ..
         } = self.snapshot();
@@ -181,16 +226,11 @@ impl Monitor {
             .settings()
             .replays_dir_override
             .unwrap_or(install.replays_dir);
-        self.0
-            .captains
-            .report(
-                Arc::clone(&self.0.specs),
-                install.root,
-                watch_root(&replays_dir),
-                battle,
-            )
-            .await
-            .map_err(str::to_owned)
+        Ok(CaptainSources {
+            battle,
+            game_root: install.root,
+            watch_root: watch_root(&replays_dir),
+        })
     }
 
     pub async fn skill_catalog(&self, build: u32) -> Result<SkillCatalog, String> {

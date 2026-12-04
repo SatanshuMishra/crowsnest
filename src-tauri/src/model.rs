@@ -472,6 +472,7 @@ pub enum SkillCondition {
     ConsumableActive,
     LowBattery,
     Damaged,
+    Stacking,
     Other,
 }
 

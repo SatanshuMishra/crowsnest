@@ -111,7 +111,7 @@ describe("statColumns", () => {
   it("lists the ship and account columns", () => {
     const columns = statColumns("comfortable");
     expect(columns.ship.map((column) => column.short)).toEqual(["Battles", "WR", "PR", "Dmg", "Frags", "XP"]);
-    expect(columns.account.map((column) => column.short)).toEqual(["Battles", "WR"]);
+    expect(columns.account.map((column) => column.short)).toEqual(["Battles", "WR", "PR"]);
   });
 
   it("hides frags and experience when compact", () => {
@@ -168,9 +168,9 @@ describe("averages", () => {
 
 describe("summarizeTeam", () => {
   const players = [
-    player(loaded({ overall: line({ winRate: 50, battles: 1000 }), ship: line({ winRate: 40, battles: 10, personalRating: 1000 }) })),
-    player(loaded({ overall: line({ winRate: 60, battles: 3000 }), ship: line({ winRate: 60, battles: 1000, personalRating: 2000 }) })),
-    player(loaded({ overall: line({ winRate: 55, battles: 2000 }), ship: null })),
+    player(loaded({ overall: line({ winRate: 50, battles: 1000, personalRating: 1100 }), ship: line({ winRate: 40, battles: 10, personalRating: 1000 }) })),
+    player(loaded({ overall: line({ winRate: 60, battles: 3000, personalRating: 1700 }), ship: line({ winRate: 60, battles: 1000, personalRating: 2000 }) })),
+    player(loaded({ overall: line({ winRate: 55, battles: 2000, personalRating: 1500 }), ship: null })),
     player({ kind: "bot" }),
     player({ kind: "pending" }),
   ];
@@ -179,6 +179,7 @@ describe("summarizeTeam", () => {
     const summary = summarizeTeam(players, "mean", false);
     expect(summary.personalRating).toBe(1500);
     expect(summary.shipWinRate).toBe(50);
+    expect(summary.accountPersonalRating).toBe(1433.3333333333333);
     expect(summary.accountWinRate).toBe(55);
     expect(summary.battles).toBe(2000);
     expect(summary.withStats).toBe(3);
@@ -196,6 +197,7 @@ describe("summarizeTeam", () => {
 
   it("takes medians", () => {
     const summary = summarizeTeam(players, "median", false);
+    expect(summary.accountPersonalRating).toBe(1500);
     expect(summary.accountWinRate).toBe(55);
     expect(summary.shipWinRate).toBe(50);
     expect(summary.battles).toBe(2000);
@@ -211,6 +213,7 @@ describe("summarizeTeam", () => {
     const summary = summarizeTeam([player({ kind: "pending" })], "mean", false);
     expect(summary.personalRating).toBeNull();
     expect(summary.shipWinRate).toBeNull();
+    expect(summary.accountPersonalRating).toBeNull();
     expect(summary.accountWinRate).toBeNull();
     expect(summary.battles).toBeNull();
     expect(coverageLabel(summary)).toBe("0 of 1 with stats");
@@ -236,6 +239,7 @@ describe("statColumns by table width", () => {
     expect(statColumns("comfortable", 400).account.map((column) => column.id)).toEqual([
       "accountBattles",
       "accountWinRate",
+      "accountRating",
     ]);
   });
 });
@@ -252,6 +256,14 @@ describe("mode-aware columns and labels", () => {
 
   it("drops the personal rating column when statistics are not rated", () => {
     expect(shipKinds({ mode: "coop", fallback: false })).toEqual(["battles", "winRate", "damage", "frags", "xp"]);
+  });
+
+  it("drops the account personal rating column when statistics are not rated", () => {
+    const accountKinds = (source: StatSource) =>
+      statColumns("comfortable", Number.POSITIVE_INFINITY, absentKinds(source)).account.map((column) => column.kind);
+    expect(accountKinds({ mode: "random", fallback: false })).toEqual(["battles", "winRate", "personalRating"]);
+    expect(accountKinds({ mode: "coop", fallback: false })).toEqual(["battles", "winRate"]);
+    expect(accountKinds({ mode: "operations", fallback: false })).toEqual(["battles", "winRate"]);
   });
 
   it("drops damage and frags for operations, which Wargaming does not record", () => {

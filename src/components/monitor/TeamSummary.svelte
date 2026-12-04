@@ -25,6 +25,8 @@
     rated: boolean;
   }
 
+  const UNRATED_FIGURES: ReadonlySet<string> = new Set(["rating", "account-rating"]);
+
   const summary = $derived(summarizeTeam(players, settings.teamAverage, solo));
   const method = $derived(averageName(settings.teamAverage));
 
@@ -43,6 +45,14 @@
       name: `Team win rate in their ships${suffix}`,
       text: formatWinRate(summary.shipWinRate),
       tier: winRateTier(summary.shipWinRate),
+      rated: true,
+    },
+    {
+      id: "account-rating",
+      short: "Account PR",
+      name: `Team account personal rating${suffix}`,
+      text: formatRating(summary.accountPersonalRating),
+      tier: personalRatingTier(summary.accountPersonalRating),
       rated: true,
     },
     {
@@ -66,7 +76,7 @@
     rated
       ? allFigures
       : allFigures
-          .filter((figure) => figure.id !== "rating")
+          .filter((figure) => !UNRATED_FIGURES.has(figure.id))
           .map((figure) => ({ ...figure, tier: null, rated: false })),
   );
 

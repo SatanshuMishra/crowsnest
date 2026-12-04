@@ -64,7 +64,7 @@ const SPECS: readonly SampleSpec[] = [
     ship: ship(1, "Des Moines", "cruiser", "usa"),
     expectedDamage: 60000,
     shipLine: line(412, 48.2, 98400, 1980),
-    accountLine: line(8240, 55.3, 61200, null),
+    accountLine: line(8240, 55.3, 61200, 1480),
   },
   {
     name: "BlueHeron",
@@ -74,7 +74,7 @@ const SPECS: readonly SampleSpec[] = [
     ship: ship(2, "Shimakaze", "destroyer", "japan"),
     expectedDamage: 45000,
     shipLine: line(230, 61, 52700, 1180),
-    accountLine: line(5120, 46.1, 38900, null),
+    accountLine: line(5120, 46.1, 38900, 820),
   },
   {
     name: "Tidewalker",
@@ -84,7 +84,7 @@ const SPECS: readonly SampleSpec[] = [
     ship: ship(3, "Yamato", "battleship", "japan"),
     expectedDamage: 95000,
     shipLine: line(640, 53, 79800, 2610),
-    accountLine: line(12480, 61.4, 70300, null),
+    accountLine: line(12480, 61.4, 70300, 2160),
   },
   {
     name: "salt_and_iron",
@@ -94,7 +94,7 @@ const SPECS: readonly SampleSpec[] = [
     ship: ship(4, "Hindenburg", "cruiser", "germany"),
     expectedDamage: 72000,
     shipLine: line(188, 58.1, 88100, 640),
-    accountLine: line(3960, 50.6, 47800, null),
+    accountLine: line(3960, 50.6, 47800, 1130),
   },
   {
     name: "Corvid",
@@ -104,7 +104,7 @@ const SPECS: readonly SampleSpec[] = [
     ship: ship(5, "Gearing", "destroyer", "usa"),
     expectedDamage: 52000,
     shipLine: line(355, 44, 39000, 1620),
-    accountLine: line(6710, 52.6, 41500, null),
+    accountLine: line(6710, 52.6, 41500, 1290),
   },
 ];
 

@@ -31,6 +31,7 @@ const EVERY_RELEASE = [
   "Live previews",
   "Keep on top",
   "Stats by mode",
+  "Account rating",
   "step 1",
   "step 2",
   "step 3",
@@ -53,6 +54,10 @@ describe("onboardingPages", () => {
     expect(later).not.toContain("step 1");
   });
 
+  it("shows someone who saw release 2 the account rating page alone", () => {
+    expect(titles(onboardingPages("release", 2))).toEqual(["Account rating"]);
+  });
+
   it("gives a tour from Settings the appearance steps alone", () => {
     expect(titles(onboardingPages("tour", INTRO_VERSION))).toEqual(["step 1", "step 2", "step 3"]);
   });
@@ -67,6 +72,7 @@ describe("onboardingPages", () => {
       "Live previews",
       "Keep on top",
       "Stats by mode",
+      "Account rating",
       "Division marks",
       "step 1",
       "step 2",

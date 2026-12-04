@@ -1,31 +1,16 @@
 <script lang="ts">
   import type { Attachment } from "svelte/attachments";
-  import {
-    cardTop,
-    conditionSentence,
-    impactHeading,
-    learnedStatus,
-    pointsLabel,
-    spokenEffect,
-    visibleLines,
-    type VerticalSpan,
-  } from "../../lib/captain";
-  import type { SkillImpact, SkillSlot } from "../../lib/types";
+  import { cardTop, spokenEffect, type CardContent, type VerticalSpan } from "../../lib/captain";
 
   interface Props {
     id: string;
-    skill: SkillSlot;
-    learned: boolean;
-    impact: SkillImpact | null;
+    content: CardContent;
     anchor: HTMLElement;
   }
 
-  let { id, skill, learned, impact, anchor }: Props = $props();
+  let { id, content, anchor }: Props = $props();
 
   const CARD_GAP = 8;
-
-  const lines = $derived(visibleLines(impact));
-  const condition = $derived(lines.length > 0 && impact?.condition ? conditionSentence(impact.condition) : null);
 
   function scrollingAncestor(node: HTMLElement | null): HTMLElement | null {
     if (!node) {
@@ -56,21 +41,23 @@
 
 <div class="card" {id} role="tooltip" {@attach placedBy(anchor)}>
   <div class="head">
-    <p class="name">{skill.name}</p>
-    <span class="cost num">{pointsLabel(skill.cost)}</span>
+    <p class="name">{content.name}</p>
+    <span class="cost num">{content.side}</span>
   </div>
-  <p class="status">{learnedStatus(learned)}</p>
-  {#if skill.description}
-    <p class="perks">{skill.description}</p>
+  {#if content.status}
+    <p class="status">{content.status}</p>
   {/if}
-  {#if condition}
-    <p class="condition">{condition}</p>
+  {#if content.perks}
+    <p class="perks">{content.perks}</p>
   {/if}
-  {#if lines.length > 0}
+  {#if content.condition}
+    <p class="condition">{content.condition}</p>
+  {/if}
+  {#if content.lines.length > 0}
     <div class="impact">
-      <p class="impact-title">{impactHeading(learned)}</p>
+      <p class="impact-title">{content.heading}</p>
       <dl>
-        {#each lines as line, index (index)}
+        {#each content.lines as line, index (index)}
           {@const spoken = spokenEffect(line.effect)}
           <dt>{line.label}</dt>
           <dd class="num">

@@ -184,9 +184,23 @@ export interface SkillImpact {
   condition: SkillCondition | null;
 }
 
+export interface LoadoutItem {
+  key: string;
+  name: string;
+  effects: string[];
+  lines: ImpactLine[];
+}
+
+export interface ShipLoadout {
+  skills: SkillImpact[];
+  upgrades: (LoadoutItem | null)[];
+  signals: LoadoutItem[];
+}
+
 export interface CaptainImpacts {
   battleId: string;
-  players: Record<string, SkillImpact[]>;
+  players: Record<string, ShipLoadout>;
+  icons: Record<string, string>;
 }
 
 export type Phase =

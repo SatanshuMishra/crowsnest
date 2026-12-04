@@ -4,10 +4,10 @@
     buildFor,
     cacheByKey,
     captainView,
+    FAILED_LOADOUT,
     impactsFor,
-    NO_IMPACTS,
     type CaptainView,
-    type ImpactsById,
+    type LoadoutView,
   } from "../../lib/captain";
   import type { CaptainReport, ShipClass } from "../../lib/types";
 
@@ -34,11 +34,11 @@
     }
   }
 
-  async function readImpacts(battleId: string, playerName: string): Promise<ImpactsById | null> {
+  async function readImpacts(battleId: string, playerName: string): Promise<LoadoutView> {
     try {
       return impactsFor(await backend.captainImpacts(), battleId, playerName);
     } catch {
-      return null;
+      return FAILED_LOADOUT;
     }
   }
 </script>
@@ -48,7 +48,13 @@
   import Icon from "../ui/Icon.svelte";
   import SkillCard from "./SkillCard.svelte";
   import {
+    cardFor,
+    fittedLabel,
+    flatNeighbour,
+    flatTabStop,
+    flownLabel,
     gridColumns,
+    LOADING_LOADOUT,
     LOADING_VIEW,
     neighbour,
     pointsLabel,
@@ -57,11 +63,15 @@
     skillInitials,
     skillLabel,
     skillRows,
+    skillTileKey,
     spentLabel,
     tabStop,
+    type LoadoutTile,
   } from "../../lib/captain";
   import { shipClassBadge } from "../../lib/format";
   import type { Player, SkillSlot } from "../../lib/types";
+
+  type ItemGroup = "upgrades" | "signals";
 
   interface Props {
     player: Player;
@@ -74,18 +84,18 @@
     view: CaptainView;
   }
 
-  interface ShownImpacts {
+  interface ShownLoadout {
     key: string;
-    impacts: ImpactsById;
+    loadout: LoadoutView;
   }
 
   interface TileRef {
     key: string;
-    id: number;
+    tile: string;
   }
 
   interface OpenTile extends TileRef {
-    tile: HTMLElement;
+    anchor: HTMLElement;
   }
 
   let { player, battleId, active }: Props = $props();
@@ -93,6 +103,7 @@
   const cardId = `${id}-card`;
 
   const SKELETON_SLOTS: readonly number[] = [1, 2, 3, 4, 5, 6];
+  const NO_ITEM_FOCUS: Readonly<Record<ItemGroup, number | null>> = { upgrades: null, signals: null };
 
   const name = $derived(player.name);
   const shipClass = $derived<ShipClass>(player.ship?.class ?? "unknown");
@@ -100,27 +111,29 @@
   const key = $derived(`${battleId ?? ""}/${shipClass}/${name}`);
 
   let shown = $state.raw<Shown | null>(null);
-  let shownImpacts = $state.raw<ShownImpacts | null>(null);
-  let grid = $state<HTMLElement>();
+  let shownLoadout = $state.raw<ShownLoadout | null>(null);
+  let root = $state<HTMLElement>();
   let focused = $state<number | null>(null);
+  let focusedItems = $state.raw(NO_ITEM_FOCUS);
   let pinned = $state.raw<TileRef | null>(null);
   let open = $state.raw<OpenTile | null>(null);
-  let hovered: number | null = null;
+  let hovered: string | null = null;
 
   const view = $derived(shown?.key === key ? shown.view : LOADING_VIEW);
-  const impacts = $derived(shownImpacts?.key === key ? shownImpacts.impacts : NO_IMPACTS);
+  const loadout = $derived(shownLoadout?.key === key ? shownLoadout.loadout : LOADING_LOADOUT);
   const learned = $derived(view.kind === "learned" ? view : null);
   const learnedIds = $derived(new Set(learned?.learned.map((skill) => skill.id) ?? []));
   const rows = $derived(learned ? skillRows(learned.grid) : []);
   const columns = $derived(learned ? gridColumns(learned.grid) : SKELETON_SLOTS.length);
+  const skeleton = $derived(Array.from({ length: columns }, (_, slot) => slot));
   const spent = $derived(learned ? pointsSpent(learned.learned) : 0);
   const hasSkills = $derived(learned !== null && learned.learned.length > 0);
   const stop = $derived(tabStop(rows, focused));
-  const pinnedId = $derived(pinned?.key === key ? pinned.id : null);
+  const pinnedTile = $derived(pinned?.key === key ? pinned.tile : null);
   const card = $derived.by(() => {
     const current = open?.key === key ? open : null;
-    const skill = current ? learned?.grid.skills.find((candidate) => candidate.id === current.id) : undefined;
-    return current && skill ? { skill, tile: current.tile } : null;
+    const content = current ? cardFor(current.tile, learned?.grid.skills ?? [], learnedIds, loadout) : null;
+    return current && content ? { tile: current.tile, anchor: current.anchor, content } : null;
   });
 
   $effect(() => {
@@ -152,13 +165,13 @@
     const current = key;
     const battle = battleId;
     const playerName = name;
-    if (untrack(() => shownImpacts?.key === current)) {
+    if (untrack(() => shownLoadout?.key === current && shownLoadout.loadout.kind === "loaded")) {
       return;
     }
     let stopped = false;
     void readImpacts(battle, playerName).then((read) => {
-      if (!stopped && read) {
-        shownImpacts = { key: current, impacts: read };
+      if (!stopped) {
+        shownLoadout = { key: current, loadout: read };
       }
     });
     return () => {
@@ -166,17 +179,27 @@
     };
   });
 
-  function tileFor(skillId: number): HTMLElement | null {
-    return grid?.querySelector<HTMLElement>(`[data-skill="${skillId}"]`) ?? null;
+  function tileFor(tile: string): HTMLElement | null {
+    return root?.querySelector<HTMLElement>(`[data-tile="${tile}"]`) ?? null;
   }
 
-  function show(skillId: number) {
-    const tile = tileFor(skillId);
-    open = tile ? { key, id: skillId, tile } : null;
+  function groupOf(node: EventTarget | null): HTMLElement | null {
+    const group = node instanceof Element ? node.closest<HTMLElement>("[data-group]") : null;
+    return group && root?.contains(group) ? group : null;
+  }
+
+  function focusedTile(): string | null {
+    const element = document.activeElement;
+    return element instanceof HTMLElement && groupOf(element) ? (element.dataset.tile ?? null) : null;
+  }
+
+  function show(tile: string) {
+    const anchor = tileFor(tile);
+    open = anchor ? { key, tile, anchor } : null;
   }
 
   function restore() {
-    const holder = hovered ?? pinnedId ?? (grid?.contains(document.activeElement) ? focused : null);
+    const holder = hovered ?? pinnedTile ?? focusedTile();
     if (holder === null) {
       open = null;
     } else {
@@ -184,12 +207,12 @@
     }
   }
 
-  function onTilePointerEnter(skillId: number) {
-    hovered = skillId;
-    show(skillId);
+  function onTilePointerEnter(tile: string) {
+    hovered = tile;
+    show(tile);
   }
 
-  function onGridPointerLeave() {
+  function onGroupPointerLeave() {
     hovered = null;
     restore();
   }
@@ -199,28 +222,56 @@
     open = null;
   }
 
-  function onTileFocus(skillId: number) {
-    focused = skillId;
-    show(skillId);
+  function toggle(tile: string) {
+    pinned = pinnedTile === tile ? null : { key, tile };
+    show(tile);
   }
 
-  function toggle(skillId: number) {
+  function onSkillFocus(skillId: number) {
     focused = skillId;
-    pinned = pinnedId === skillId ? null : { key, id: skillId };
-    show(skillId);
+    show(skillTileKey(skillId));
   }
 
-  function onTileKeydown(event: KeyboardEvent, skill: SkillSlot) {
+  function onSkillClick(skillId: number) {
+    focused = skillId;
+    toggle(skillTileKey(skillId));
+  }
+
+  function onSkillKeydown(event: KeyboardEvent, skill: SkillSlot) {
     const next = neighbour(rows, skill, event.key);
     if (!next) {
       return;
     }
     event.preventDefault();
-    tileFor(next.id)?.focus();
+    tileFor(skillTileKey(next.id))?.focus();
   }
 
-  function onGridFocusout(event: FocusEvent) {
-    if (!grid?.contains(event.relatedTarget as Node | null)) {
+  function rememberItem(group: ItemGroup, index: number) {
+    focusedItems = { ...focusedItems, [group]: index };
+  }
+
+  function onItemFocus(group: ItemGroup, index: number, tile: string) {
+    rememberItem(group, index);
+    show(tile);
+  }
+
+  function onItemClick(group: ItemGroup, index: number, tile: string) {
+    rememberItem(group, index);
+    toggle(tile);
+  }
+
+  function onItemKeydown(event: KeyboardEvent, tiles: readonly LoadoutTile[], index: number) {
+    const next = flatNeighbour(index, tiles.length, columns, event.key);
+    const target = next === null ? undefined : tiles[next];
+    if (!target) {
+      return;
+    }
+    event.preventDefault();
+    tileFor(target.key)?.focus();
+  }
+
+  function onGroupFocusout(event: FocusEvent & { currentTarget: HTMLElement }) {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
       restore();
     }
   }
@@ -233,7 +284,7 @@
   }
 
   function onWindowClick(event: MouseEvent) {
-    if (card && !grid?.contains(event.target as Node | null)) {
+    if (card && !groupOf(event.target)) {
       dismiss();
     }
   }
@@ -241,7 +292,64 @@
 
 <svelte:window onkeydowncapture={onWindowKeydown} onclick={onWindowClick} />
 
-<div class="captain">
+{#snippet skeletonRow()}
+  <div class="grid" aria-hidden="true" style:--columns={columns}>
+    <div class="row">
+      <span class="cost-label"></span>
+      <div class="tiles">
+        {#each skeleton as slot (slot)}
+          <span class="tile skeleton"></span>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet itemGrid(group: ItemGroup, tiles: readonly LoadoutTile[])}
+  {@const itemStop = flatTabStop(tiles.length, focusedItems[group])}
+  <div
+    class="grid"
+    role="group"
+    aria-labelledby="{id}-{group}"
+    style:--columns={columns}
+    data-group={group}
+    onpointerleave={onGroupPointerLeave}
+    onfocusout={onGroupFocusout}
+  >
+    <div class="row">
+      <span class="cost-label" aria-hidden="true"></span>
+      <div class="tiles">
+        {#each tiles as tile, index (tile.key)}
+          {@const isOpen = card?.tile === tile.key}
+          <button
+            type="button"
+            class="tile"
+            class:fitted={group === "upgrades" && tile.item !== null}
+            class:empty={tile.item === null}
+            class:flag={group === "signals"}
+            class:open={isOpen}
+            data-tile={tile.key}
+            tabindex={index === itemStop ? 0 : -1}
+            aria-label={tile.label}
+            aria-describedby={isOpen ? cardId : undefined}
+            onpointerenter={() => onTilePointerEnter(tile.key)}
+            onfocus={() => onItemFocus(group, index, tile.key)}
+            onclick={() => onItemClick(group, index, tile.key)}
+            onkeydown={(event) => onItemKeydown(event, tiles, index)}
+          >
+            {#if tile.item && tile.icon}
+              <img class="picture" src={tile.icon} alt="" draggable="false" />
+            {:else if tile.item}
+              <span class="initials" aria-hidden="true">{skillInitials(tile.item.name)}</span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/snippet}
+
+<div class="captain" bind:this={root}>
   <div class="status" role="status" aria-atomic="true">
     {#if className === null}
       <p class="state">Crowsnest cannot show a captain’s skills for an unknown ship.</p>
@@ -287,31 +395,32 @@
       role="group"
       aria-labelledby="{id}-caption"
       style:--columns={columns}
-      bind:this={grid}
-      onpointerleave={onGridPointerLeave}
-      onfocusout={onGridFocusout}
+      data-group="skills"
+      onpointerleave={onGroupPointerLeave}
+      onfocusout={onGroupFocusout}
     >
       {#each rows as row (row.cost)}
         <div class="row">
           <span class="cost-label num" aria-hidden="true">{row.cost}</span>
           <div class="tiles" role="group" aria-label={pointsLabel(row.cost)}>
             {#each row.skills as skill (skill.id)}
+              {@const tile = skillTileKey(skill.id)}
               {@const isLearned = learnedIds.has(skill.id)}
-              {@const isOpen = card?.skill.id === skill.id}
+              {@const isOpen = card?.tile === tile}
               <button
                 type="button"
                 class="tile"
                 class:learned={isLearned}
                 class:open={isOpen}
                 style:grid-column={String(skill.column)}
-                data-skill={skill.id}
+                data-tile={tile}
                 tabindex={skill.id === stop ? 0 : -1}
                 aria-label={skillLabel(skill, isLearned)}
                 aria-describedby={isOpen ? cardId : undefined}
-                onpointerenter={() => onTilePointerEnter(skill.id)}
-                onfocus={() => onTileFocus(skill.id)}
-                onclick={() => toggle(skill.id)}
-                onkeydown={(event) => onTileKeydown(event, skill)}
+                onpointerenter={() => onTilePointerEnter(tile)}
+                onfocus={() => onSkillFocus(skill.id)}
+                onclick={() => onSkillClick(skill.id)}
+                onkeydown={(event) => onSkillKeydown(event, skill)}
               >
                 {#if skill.icon}
                   <span class="glyph" style:mask-image={`url("${skill.icon}")`} aria-hidden="true"></span>
@@ -324,16 +433,57 @@
         </div>
       {/each}
     </div>
+  {/if}
 
-    {#if card}
-      <SkillCard
-        id={cardId}
-        skill={card.skill}
-        learned={learnedIds.has(card.skill.id)}
-        impact={impacts.get(card.skill.id) ?? null}
-        anchor={card.tile}
-      />
+  {#if className !== null && loadout.kind !== "absent"}
+    {#if loadout.kind !== "loaded" || loadout.upgrades.length > 0}
+      <div class="block">
+        <div class="status" role="status" aria-atomic="true">
+          {#if loadout.kind === "failed"}
+            <p class="state">Crowsnest could not read this ship’s upgrades and signals.</p>
+          {:else}
+            <p class="caption" id="{id}-upgrades">
+              <span>Upgrades</span>
+              {#if loadout.kind === "loaded"}
+                <span class="points num">{fittedLabel(loadout.upgrades)}</span>
+              {:else}
+                <span class="visually-hidden">, loading</span>
+              {/if}
+            </p>
+          {/if}
+        </div>
+        {#if loadout.kind === "loading"}
+          {@render skeletonRow()}
+        {:else if loadout.kind === "loaded"}
+          {@render itemGrid("upgrades", loadout.upgrades)}
+        {/if}
+      </div>
     {/if}
+    {#if loadout.kind !== "failed"}
+      <div class="block">
+        <div class="status" role="status" aria-atomic="true">
+          <p class="caption" id="{id}-signals">
+            <span>Signals</span>
+            {#if loadout.kind !== "loaded"}
+              <span class="visually-hidden">, loading</span>
+            {:else if loadout.signals.length > 0}
+              <span class="points num">{flownLabel(loadout.signals.length)}</span>
+            {/if}
+          </p>
+        </div>
+        {#if loadout.kind === "loading"}
+          {@render skeletonRow()}
+        {:else if loadout.kind === "loaded" && loadout.signals.length > 0}
+          {@render itemGrid("signals", loadout.signals)}
+        {:else if loadout.kind === "loaded"}
+          <p class="none">No signals flown.</p>
+        {/if}
+      </div>
+    {/if}
+  {/if}
+
+  {#if card}
+    <SkillCard id={cardId} content={card.content} anchor={card.anchor} />
   {/if}
 </div>
 
@@ -419,6 +569,45 @@
     border-color: var(--text-muted);
   }
 
+  .tile.fitted {
+    border-color: var(--border-strong);
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .tile.fitted.open {
+    border-color: var(--text-muted);
+  }
+
+  .tile.empty {
+    border: 1px dashed var(--border-strong);
+  }
+
+  .tile.empty:hover,
+  .tile.empty.open {
+    border-color: var(--text-muted);
+    background: none;
+  }
+
+  .tile.flag {
+    padding: var(--space-1);
+    border-color: var(--border);
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .tile.flag:hover,
+  .tile.flag.open {
+    border-color: var(--text-muted);
+  }
+
+  .picture {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
   .glyph {
     width: 100%;
     height: 100%;
@@ -447,6 +636,18 @@
     to {
       opacity: 0.45;
     }
+  }
+
+  .block {
+    display: flex;
+    flex-direction: column;
+    margin-top: var(--space-6);
+  }
+
+  .none {
+    margin: var(--space-3) 0 0;
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
   }
 
   .state {

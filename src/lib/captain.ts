@@ -4,7 +4,9 @@ import type {
   CaptainImpacts,
   CaptainReport,
   ImpactEffect,
+  ImpactLine,
   ImpactUnit,
+  LoadoutItem,
   Relation,
   ShipClass,
   SkillCatalog,
@@ -126,11 +128,90 @@ export type ImpactsById = ReadonlyMap<number, SkillImpact>;
 
 export const NO_IMPACTS: ImpactsById = new Map();
 
-export function impactsFor(impacts: CaptainImpacts, battleId: string, playerName: string): ImpactsById | null {
-  if (impacts.battleId !== battleId || !Object.hasOwn(impacts.players, playerName)) {
-    return null;
+export interface LoadoutTile {
+  key: string;
+  item: LoadoutItem | null;
+  icon: string | null;
+  label: string;
+  side: string;
+}
+
+export type LoadoutView =
+  | { kind: "loading" }
+  | { kind: "failed" }
+  | { kind: "absent" }
+  | { kind: "loaded"; skills: ImpactsById; upgrades: LoadoutTile[]; signals: LoadoutTile[] };
+
+export const LOADING_LOADOUT: LoadoutView = { kind: "loading" };
+export const FAILED_LOADOUT: LoadoutView = { kind: "failed" };
+const ABSENT_LOADOUT: LoadoutView = { kind: "absent" };
+
+const SIGNAL_SIDE = "Signal";
+const EMPTY_SLOT_NAME = "Empty slot";
+const EMPTY_SLOT_STATUS = "Nothing equipped";
+
+function ownValue<V>(record: Readonly<Record<string, V>>, key: string): V | null {
+  return Object.hasOwn(record, key) ? (record[key] ?? null) : null;
+}
+
+export function slotLabel(slot: number): string {
+  return `Slot ${slot}`;
+}
+
+export function upgradeLabel(item: LoadoutItem | null, slot: number): string {
+  return item ? `${item.name}, slot ${slot}` : `${slotLabel(slot)}, nothing equipped`;
+}
+
+export function signalLabel(item: LoadoutItem): string {
+  return `${item.name}, signal`;
+}
+
+export function upgradeTiles(
+  upgrades: readonly (LoadoutItem | null)[],
+  icons: Readonly<Record<string, string>>,
+): LoadoutTile[] {
+  return upgrades.map((item, index) => ({
+    key: `upgrade-${index}`,
+    item,
+    icon: item ? ownValue(icons, item.key) : null,
+    label: upgradeLabel(item, index + 1),
+    side: slotLabel(index + 1),
+  }));
+}
+
+export function signalTiles(signals: readonly LoadoutItem[], icons: Readonly<Record<string, string>>): LoadoutTile[] {
+  return signals.map((item, index) => ({
+    key: `signal-${index}`,
+    item,
+    icon: ownValue(icons, item.key),
+    label: signalLabel(item),
+    side: SIGNAL_SIDE,
+  }));
+}
+
+export function impactsFor(impacts: CaptainImpacts, battleId: string, playerName: string): LoadoutView {
+  const loadout = impacts.battleId === battleId ? ownValue(impacts.players, playerName) : null;
+  if (!loadout) {
+    return ABSENT_LOADOUT;
   }
-  return new Map((impacts.players[playerName] ?? []).map((impact) => [impact.id, impact]));
+  return {
+    kind: "loaded",
+    skills: new Map(loadout.skills.map((impact) => [impact.id, impact])),
+    upgrades: upgradeTiles(loadout.upgrades, impacts.icons),
+    signals: signalTiles(loadout.signals, impacts.icons),
+  };
+}
+
+export function skillImpacts(view: LoadoutView): ImpactsById {
+  return view.kind === "loaded" ? view.skills : NO_IMPACTS;
+}
+
+export function fittedLabel(slots: readonly LoadoutTile[]): string {
+  return `${slots.filter((slot) => slot.item !== null).length} of ${slots.length} fitted`;
+}
+
+export function flownLabel(count: number): string {
+  return `${count} flown`;
 }
 
 const CONDITIONS: Record<SkillCondition, string> = {
@@ -192,8 +273,8 @@ export interface ImpactRow {
   effect: ImpactEffect;
 }
 
-export function visibleLines(impact: SkillImpact | null): ImpactRow[] {
-  return (impact?.lines ?? [])
+export function visibleLines(source: { lines: readonly ImpactLine[] } | null): ImpactRow[] {
+  return (source?.lines ?? [])
     .map((line) => ({
       label: line.label,
       before: formatImpact(line.before, line.unit),
@@ -219,6 +300,64 @@ const SPOKEN_EFFECTS: Record<ImpactEffect, string> = {
 
 export function spokenEffect(effect: ImpactEffect): string {
   return SPOKEN_EFFECTS[effect];
+}
+
+export interface CardContent {
+  name: string;
+  side: string;
+  status: string | null;
+  perks: string | null;
+  condition: string | null;
+  heading: string;
+  lines: ImpactRow[];
+}
+
+export function skillCard(skill: SkillSlot, learned: boolean, impact: SkillImpact | null): CardContent {
+  const lines = visibleLines(impact);
+  return {
+    name: skill.name,
+    side: pointsLabel(skill.cost),
+    status: learnedStatus(learned),
+    perks: skill.description,
+    condition: lines.length > 0 && impact?.condition ? conditionSentence(impact.condition) : null,
+    heading: impactHeading(learned),
+    lines,
+  };
+}
+
+export function loadoutCard(tile: LoadoutTile): CardContent {
+  const item = tile.item;
+  return {
+    name: item?.name ?? EMPTY_SLOT_NAME,
+    side: tile.side,
+    status: item ? null : EMPTY_SLOT_STATUS,
+    perks: item && item.effects.length > 0 ? item.effects.join("\n") : null,
+    condition: null,
+    heading: impactHeading(true),
+    lines: visibleLines(item),
+  };
+}
+
+export function skillTileKey(id: number): string {
+  return `skill-${id}`;
+}
+
+function loadoutTiles(view: LoadoutView): LoadoutTile[] {
+  return view.kind === "loaded" ? [...view.upgrades, ...view.signals] : [];
+}
+
+export function cardFor(
+  tile: string,
+  skills: readonly SkillSlot[],
+  learnedIds: ReadonlySet<number>,
+  loadout: LoadoutView,
+): CardContent | null {
+  const skill = skills.find((candidate) => skillTileKey(candidate.id) === tile);
+  if (skill) {
+    return skillCard(skill, learnedIds.has(skill.id), skillImpacts(loadout).get(skill.id) ?? null);
+  }
+  const item = loadoutTiles(loadout).find((candidate) => candidate.key === tile);
+  return item ? loadoutCard(item) : null;
 }
 
 function nearestColumn(skills: readonly SkillSlot[], column: number): SkillSlot | null {
@@ -259,6 +398,31 @@ export function neighbour(rows: readonly SkillRow[], from: SkillSlot, key: strin
 export function tabStop(rows: readonly SkillRow[], focused: number | null): number | null {
   const ids = rows.flatMap((row) => row.skills.map((skill) => skill.id));
   return focused !== null && ids.includes(focused) ? focused : (ids[0] ?? null);
+}
+
+export function flatNeighbour(index: number, count: number, columns: number, key: string): number | null {
+  const rowStart = index - (index % columns);
+  const rowEnd = Math.min(rowStart + columns, count) - 1;
+  switch (key) {
+    case "ArrowRight":
+      return index < rowEnd ? index + 1 : null;
+    case "ArrowLeft":
+      return index > rowStart ? index - 1 : null;
+    case "Home":
+      return rowStart;
+    case "End":
+      return rowEnd;
+    case "ArrowDown":
+      return rowStart + columns < count ? Math.min(index + columns, count - 1) : null;
+    case "ArrowUp":
+      return index >= columns ? index - columns : null;
+    default:
+      return null;
+  }
+}
+
+export function flatTabStop(count: number, focused: number | null): number | null {
+  return focused !== null && focused >= 0 && focused < count ? focused : count > 0 ? 0 : null;
 }
 
 export interface VerticalSpan {

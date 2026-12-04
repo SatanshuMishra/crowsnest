@@ -6,7 +6,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::AppState;
 use crate::game::install;
-use crate::model::{GameInstall, InstallSource, Region, Snapshot};
+use crate::model::{CaptainReport, GameInstall, InstallSource, Region, SkillCatalog, Snapshot};
 use crate::settings::{Settings, bundled_application_id};
 use crate::shell;
 use crate::wg::client::WgClient;
@@ -76,6 +76,16 @@ pub async fn verify_application_id(application_id: String, region: Region) -> Re
 #[tauri::command]
 pub fn refresh(state: State<'_, AppState>) {
     state.monitor.refresh();
+}
+
+#[tauri::command]
+pub async fn captain_report(state: State<'_, AppState>) -> Result<CaptainReport, String> {
+    state.monitor.captain_report().await
+}
+
+#[tauri::command]
+pub async fn skill_catalog(state: State<'_, AppState>, build: u32) -> Result<SkillCatalog, String> {
+    state.monitor.skill_catalog(build).await
 }
 
 #[derive(Debug, Clone, Serialize)]

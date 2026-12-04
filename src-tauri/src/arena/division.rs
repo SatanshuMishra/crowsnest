@@ -17,11 +17,11 @@ use wowsunpack::rpc::entitydefs::EntitySpec;
 use crate::arena::info;
 use crate::model::ArenaInfo;
 
-const REPLAY_FILE_NAME: &str = "temp.wowsreplay";
+pub(crate) const REPLAY_FILE_NAME: &str = "temp.wowsreplay";
 const ARENA_FILE_NAME: &str = "tempArenaInfo.json";
-const CONTAINER_MAGIC: [u8; 4] = [0x12, 0x32, 0x34, 0x11];
+pub(crate) const CONTAINER_MAGIC: [u8; 4] = [0x12, 0x32, 0x34, 0x11];
 const READ_LIMIT: u64 = 1 << 20;
-const PARSER_STACK: usize = 256 << 20;
+pub(crate) const PARSER_STACK: usize = 256 << 20;
 const LARGEST_DIVISION: usize = 3;
 const ON_START_AFTER_NAME: i64 = 2;
 const PREBATTLE_AFTER_NAME: i64 = 4;
@@ -34,7 +34,7 @@ type Specs = Arc<Vec<EntitySpec>>;
 pub struct SpecCache(Mutex<Option<(u32, Option<Specs>)>>);
 
 impl SpecCache {
-    fn specs_for(&self, game_root: &Path, version: &Version) -> Option<Specs> {
+    pub(crate) fn specs_for(&self, game_root: &Path, version: &Version) -> Option<Specs> {
         let build = version.build_number()?;
         let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, specs)) = slot.as_ref().filter(|(cached, _)| *cached == build) {
@@ -90,7 +90,7 @@ fn read_now(
         .find_map(|(folder, meta)| read_folder(specs, game_root, folder, meta, arena))
 }
 
-fn battle_folders(watch_root: &Path, arena: &ArenaInfo) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn battle_folders(watch_root: &Path, arena: &ArenaInfo) -> Vec<(PathBuf, Vec<u8>)> {
     let nested = fs::read_dir(watch_root)
         .into_iter()
         .flatten()

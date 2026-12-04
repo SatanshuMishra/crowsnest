@@ -10,11 +10,13 @@ use tauri::{AppHandle, Emitter};
 
 use crate::arena::division::{self, Divisions, SpecCache};
 use crate::arena::watch::{ArenaEvent, ArenaWatcher};
+use crate::captain::catalog::SkillCatalogs;
+use crate::captain::loadout::{self, CaptainReader};
 use crate::game::{config, install};
 use crate::model::{
-    ArenaInfo, ArenaVehicle, Battle, GameInstall, InstallSource, Notice, NoticeLevel, Phase,
-    Player, PlayerStats, Region, ShipStatsState, Snapshot, StatLine, StatMode, StatSource, Team,
-    Totals,
+    ArenaInfo, ArenaVehicle, Battle, CaptainReport, GameInstall, InstallSource, Notice,
+    NoticeLevel, Phase, Player, PlayerStats, Region, ShipStatsState, SkillCatalog, Snapshot,
+    StatLine, StatMode, StatSource, Team, Totals,
 };
 use crate::modes;
 use crate::rating::expected::ExpectedValues;
@@ -93,6 +95,8 @@ struct Shared {
     load_task: Mutex<Option<JoinHandle<()>>>,
     division_task: Mutex<Option<JoinHandle<()>>>,
     specs: Arc<SpecCache>,
+    skills: SkillCatalogs,
+    captains: CaptainReader,
     client: Mutex<Option<SharedClient>>,
     catalog: tokio::sync::Mutex<CatalogCache>,
     expected: tokio::sync::Mutex<ExpectedCache>,
@@ -120,6 +124,8 @@ impl Monitor {
             load_task: Mutex::new(None),
             division_task: Mutex::new(None),
             specs: Arc::new(SpecCache::default()),
+            skills: SkillCatalogs::default(),
+            captains: CaptainReader::default(),
             client: Mutex::new(None),
             catalog: tokio::sync::Mutex::new(CatalogCache::default()),
             expected: tokio::sync::Mutex::new(ExpectedCache::Empty),
@@ -163,6 +169,61 @@ impl Monitor {
         if let Some(battle) = current.battle {
             self.begin_battle(battle.arena);
         }
+    }
+
+    pub async fn captain_report(&self) -> Result<CaptainReport, String> {
+        let Snapshot {
+            battle, install, ..
+        } = self.snapshot();
+        let battle = battle.ok_or(NO_BATTLE)?;
+        let install = install.ok_or(loadout::REPLAY_MISSING)?;
+        let replays_dir = self
+            .settings()
+            .replays_dir_override
+            .unwrap_or(install.replays_dir);
+        self.0
+            .captains
+            .report(
+                Arc::clone(&self.0.specs),
+                install.root,
+                watch_root(&replays_dir),
+                battle,
+            )
+            .await
+            .map_err(str::to_owned)
+    }
+
+    pub async fn skill_catalog(&self, build: u32) -> Result<SkillCatalog, String> {
+        let Snapshot {
+            battle, install, ..
+        } = self.snapshot();
+        let client_versions: Vec<String> = battle
+            .map(|battle| battle.arena.client_version)
+            .into_iter()
+            .chain(
+                install
+                    .as_ref()
+                    .and_then(|install| install.client_version.clone()),
+            )
+            .collect();
+        let game_root = install.as_ref().map(|install| install.root.as_path());
+        self.0
+            .skills
+            .catalog(&self.0.cache_dir, game_root, build, &client_versions)
+            .await
+            .map(Arc::unwrap_or_clone)
+            .map_err(str::to_owned)
+    }
+
+    fn prepare_skills(&self, game_root: PathBuf, client_version: String) {
+        let monitor = self.clone();
+        tauri::async_runtime::spawn(async move {
+            monitor
+                .0
+                .skills
+                .prepare(&monitor.0.cache_dir, &game_root, &client_version)
+                .await;
+        });
     }
 
     fn is_attachment(&self, attachment: u64) -> bool {
@@ -365,6 +426,9 @@ impl Monitor {
                     .await;
             });
             *lock(&self.0.division_task) = Some(task);
+        }
+        if let Some(install) = install.as_ref() {
+            self.prepare_skills(install.root.clone(), arena.client_version.clone());
         }
 
         let own_application_id = settings.has_own_application_id();
@@ -706,6 +770,7 @@ fn roster_failure_message(error: &WgError, own_application_id: bool) -> String {
 
 const ROSTER_RETRYING: &str = "Wargaming is having trouble answering. Trying again.";
 const FROM_BEFORE_THE_REFRESH: &str = "The statistics shown are from before the refresh.";
+const NO_BATTLE: &str = "No battle is running.";
 
 fn roster_failure_notice(reveal: Reveal, message: &str) -> Notice {
     let message = match reveal {

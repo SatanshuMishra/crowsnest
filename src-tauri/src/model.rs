@@ -429,6 +429,70 @@ pub struct CaptainReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum ImpactUnit {
+    Kilometres,
+    Metres,
+    Millimetres,
+    Seconds,
+    Knots,
+    DegreesPerSecond,
+    Percent,
+    HitPoints,
+    Count,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImpactEffect {
+    Better,
+    Worse,
+    Neutral,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactLine {
+    pub label: String,
+    pub before: f64,
+    pub after: f64,
+    pub unit: ImpactUnit,
+    pub effect: ImpactEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SkillCondition {
+    Undetected,
+    Detected,
+    EnemyNearby,
+    NoEnemyNearby,
+    Outnumbered,
+    AirDefenseActive,
+    ConsumableActive,
+    LowBattery,
+    Damaged,
+    Stacking,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillImpact {
+    pub id: u8,
+    pub lines: Vec<ImpactLine>,
+    pub condition: Option<SkillCondition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainImpacts {
+    pub battle_id: String,
+    pub players: BTreeMap<String, Vec<SkillImpact>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Phase {
     NeedsInstall,
     NeedsApplicationId,
@@ -572,6 +636,72 @@ mod tests {
                 "players": {
                     "Rook": { "kind": "learned", "skills": [3, 8] },
                     "Pawn": { "kind": "unknown" }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn skill_impacts_name_their_unit_effect_and_condition_in_camel_case_on_the_wire() {
+        let impacts = CaptainImpacts {
+            battle_id: "2026-12-03T18:15:25|spaces/20_NE_two_brothers|Rook".into(),
+            players: BTreeMap::from([(
+                "Rook".to_owned(),
+                vec![
+                    SkillImpact {
+                        id: 12,
+                        lines: vec![ImpactLine {
+                            label: "Detection by sea".into(),
+                            before: 12.7,
+                            after: 11.43,
+                            unit: ImpactUnit::Kilometres,
+                            effect: ImpactEffect::Better,
+                        }],
+                        condition: None,
+                    },
+                    SkillImpact {
+                        id: 25,
+                        lines: vec![ImpactLine {
+                            label: "Main battery traverse".into(),
+                            before: 7.2,
+                            after: 8.28,
+                            unit: ImpactUnit::DegreesPerSecond,
+                            effect: ImpactEffect::Better,
+                        }],
+                        condition: Some(SkillCondition::EnemyNearby),
+                    },
+                ],
+            )]),
+        };
+        assert_eq!(
+            serde_json::to_value(&impacts).unwrap(),
+            serde_json::json!({
+                "battleId": "2026-12-03T18:15:25|spaces/20_NE_two_brothers|Rook",
+                "players": {
+                    "Rook": [
+                        {
+                            "id": 12,
+                            "lines": [{
+                                "label": "Detection by sea",
+                                "before": 12.7,
+                                "after": 11.43,
+                                "unit": "kilometres",
+                                "effect": "better"
+                            }],
+                            "condition": null
+                        },
+                        {
+                            "id": 25,
+                            "lines": [{
+                                "label": "Main battery traverse",
+                                "before": 7.2,
+                                "after": 8.28,
+                                "unit": "degreesPerSecond",
+                                "effect": "better"
+                            }],
+                            "condition": "enemyNearby"
+                        }
+                    ]
                 }
             })
         );

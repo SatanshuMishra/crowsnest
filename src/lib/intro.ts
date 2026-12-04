@@ -106,6 +106,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 6,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Skill cards",
+        body: "Hover a captain skill under This battle to see what it does and how it changes that ship’s values.",
+        hero: { kind: "glyphs", icons: ["cursor"] },
+        wash: "teal",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

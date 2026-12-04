@@ -6,7 +6,9 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::AppState;
 use crate::game::install;
-use crate::model::{CaptainReport, GameInstall, InstallSource, Region, SkillCatalog, Snapshot};
+use crate::model::{
+    CaptainImpacts, CaptainReport, GameInstall, InstallSource, Region, SkillCatalog, Snapshot,
+};
 use crate::settings::{Settings, bundled_application_id};
 use crate::shell;
 use crate::wg::client::WgClient;
@@ -81,6 +83,11 @@ pub fn refresh(state: State<'_, AppState>) {
 #[tauri::command]
 pub async fn captain_report(state: State<'_, AppState>) -> Result<CaptainReport, String> {
     state.monitor.captain_report().await
+}
+
+#[tauri::command]
+pub async fn captain_impacts(state: State<'_, AppState>) -> Result<CaptainImpacts, String> {
+    state.monitor.captain_impacts().await
 }
 
 #[tauri::command]

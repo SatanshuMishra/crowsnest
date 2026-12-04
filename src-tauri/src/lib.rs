@@ -62,6 +62,7 @@ pub fn run() {
             commands::verify_application_id,
             commands::refresh,
             commands::captain_report,
+            commands::captain_impacts,
             commands::skill_catalog,
             commands::app_info,
             commands::open_log_folder,

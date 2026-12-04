@@ -32,6 +32,11 @@ const VEHICLE_ENTITY: &str = "Vehicle";
 const CREW_PROPERTY: &str = "crewModifiersCompactParams";
 const SHIP_CONFIG_PROPERTY: &str = "shipConfig";
 const LEARNED_SKILLS: &str = "learnedSkills";
+const CREW_PARAMS_ID: &str = "paramsId";
+const SHIP_CONFIG_HEADER_WORDS: usize = 3;
+const UNIT_SPACER_SINCE: Version = Version::base(13, 2, 0);
+const MODERNIZATION_OPTIONS_LIMIT: u32 = 64;
+const MODERNIZATION_SLOTS_LIMIT: u32 = 16;
 
 type RawPlayer = HashMap<i64, String>;
 type LearnedSkills = Vec<Vec<u8>>;
@@ -40,7 +45,10 @@ type Vehicles = HashMap<i64, Vehicle>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Vehicle {
     learned: Option<LearnedSkills>,
+    crew_params_id: Option<u64>,
     ship_params_id: Option<u64>,
+    units: Vec<u64>,
+    modernizations: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,13 +60,38 @@ enum Sighting {
     Relearned {
         id: i64,
         learned: Option<LearnedSkills>,
+        crew_params_id: Option<u64>,
     },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Fitted {
+    ship_params_id: Option<u64>,
+    units: Vec<u64>,
+    modernizations: Vec<u64>,
 }
 
 struct Sightings {
     build: u32,
+    version: Version,
     roster: Vec<RawPlayer>,
     vehicles: Vehicles,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShipBuild {
+    pub ship_params_id: u64,
+    pub skills: Vec<u8>,
+    pub crew_params_id: Option<u64>,
+    pub units: Vec<u64>,
+    pub modernizations: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlliedBuilds {
+    pub battle_id: String,
+    pub version: Version,
+    pub ships: BTreeMap<String, ShipBuild>,
 }
 
 struct ReplaySource {
@@ -84,6 +117,40 @@ impl CaptainReader {
         watch_root: PathBuf,
         battle: Battle,
     ) -> Result<CaptainReport, &'static str> {
+        let sightings = self
+            .sightings(specs, game_root, watch_root, &battle)
+            .await?;
+        Ok(CaptainReport {
+            battle_id: battle.id.clone(),
+            build: sightings.build,
+            players: builds_in(&sightings.roster, &sightings.vehicles, &players_of(&battle)),
+        })
+    }
+
+    pub async fn ship_builds(
+        &self,
+        specs: Arc<SpecCache>,
+        game_root: PathBuf,
+        watch_root: PathBuf,
+        battle: Battle,
+    ) -> Result<AlliedBuilds, &'static str> {
+        let sightings = self
+            .sightings(specs, game_root, watch_root, &battle)
+            .await?;
+        Ok(AlliedBuilds {
+            battle_id: battle.id.clone(),
+            version: sightings.version,
+            ships: ship_builds_in(&sightings.roster, &sightings.vehicles, &players_of(&battle)),
+        })
+    }
+
+    async fn sightings(
+        &self,
+        specs: Arc<SpecCache>,
+        game_root: PathBuf,
+        watch_root: PathBuf,
+        battle: &Battle,
+    ) -> Result<Arc<Sightings>, &'static str> {
         let arena = battle.arena.clone();
         let source = tokio::task::spawn_blocking(move || locate(&watch_root, &arena))
             .await
@@ -95,24 +162,17 @@ impl CaptainReader {
             .as_ref()
             .filter(|memo| memo.battle_id == battle.id && memo.length == source.length)
             .map(|memo| Arc::clone(&memo.sightings));
-        let sightings = match unchanged {
-            Some(sightings) => sightings,
-            None => {
-                let length = source.length;
-                let sightings = Arc::new(read_off_thread(specs, game_root, source).await?);
-                *remembered = Some(Remembered {
-                    battle_id: battle.id.clone(),
-                    length,
-                    sightings: Arc::clone(&sightings),
-                });
-                sightings
-            }
-        };
-        Ok(CaptainReport {
+        if let Some(sightings) = unchanged {
+            return Ok(sightings);
+        }
+        let length = source.length;
+        let sightings = Arc::new(read_off_thread(specs, game_root, source).await?);
+        *remembered = Some(Remembered {
             battle_id: battle.id.clone(),
-            build: sightings.build,
-            players: builds_in(&sightings.roster, &sightings.vehicles, &players_of(&battle)),
-        })
+            length,
+            sightings: Arc::clone(&sightings),
+        });
+        Ok(sightings)
     }
 }
 
@@ -169,6 +229,7 @@ fn read_sightings(
     let arena = scan_arena_state(&specs, version, &replay).ok_or(ROSTER_NOT_WRITTEN)?;
     Ok(Sightings {
         build,
+        version,
         roster: arena
             .players
             .iter()
@@ -211,15 +272,24 @@ fn sightings_in(specs: &[EntitySpec], version: Version, packets: &[u8]) -> Vec<S
 fn sighting(payload: &PacketType<'_, '_>, version: &Version) -> Option<Sighting> {
     match payload {
         PacketType::EntityCreate(created) if created.entity_type == VEHICLE_ENTITY => {
+            let crew = created.props.get(CREW_PROPERTY);
+            let Fitted {
+                ship_params_id,
+                units,
+                modernizations,
+            } = created
+                .props
+                .get(SHIP_CONFIG_PROPERTY)
+                .and_then(|config| fitted_in(config, version))
+                .unwrap_or_default();
             Some(Sighting::Created {
                 id: i64::from(created.entity_id.raw()),
                 vehicle: Vehicle {
-                    learned: created.props.get(CREW_PROPERTY).and_then(learned_skills),
-                    ship_params_id: created
-                        .props
-                        .get(SHIP_CONFIG_PROPERTY)
-                        .and_then(|config| parse_ship_config_value(config, version))
-                        .map(|config| config.ship_params_id().raw()),
+                    learned: crew.and_then(learned_skills),
+                    crew_params_id: crew.and_then(crew_params_id),
+                    ship_params_id,
+                    units,
+                    modernizations,
                 },
             })
         }
@@ -227,18 +297,22 @@ fn sighting(payload: &PacketType<'_, '_>, version: &Version) -> Option<Sighting>
             Some(Sighting::Relearned {
                 id: i64::from(changed.entity_id.raw()),
                 learned: learned_skills(&changed.value),
+                crew_params_id: crew_params_id(&changed.value),
             })
         }
         _ => None,
     }
 }
 
+fn crew_field<'v, 'a>(value: &'v ArgValue<'a>, name: &str) -> Option<&'v ArgValue<'a>> {
+    match value {
+        ArgValue::FixedDict(fields) | ArgValue::NullableFixedDict(Some(fields)) => fields.get(name),
+        _ => None,
+    }
+}
+
 fn learned_skills(value: &ArgValue<'_>) -> Option<LearnedSkills> {
-    let fields = match value {
-        ArgValue::FixedDict(fields) | ArgValue::NullableFixedDict(Some(fields)) => fields,
-        _ => return None,
-    };
-    let per_class = fields.get(LEARNED_SKILLS)?.array_ref()?;
+    let per_class = crew_field(value, LEARNED_SKILLS)?.array_ref()?;
     Some(
         per_class
             .iter()
@@ -256,6 +330,56 @@ fn learned_skills(value: &ArgValue<'_>) -> Option<LearnedSkills> {
     )
 }
 
+fn crew_params_id(value: &ArgValue<'_>) -> Option<u64> {
+    crew_field(value, CREW_PARAMS_ID)?
+        .as_u64()
+        .filter(|id| *id != 0)
+}
+
+fn fitted_in(value: &ArgValue<'_>, version: &Version) -> Option<Fitted> {
+    let config = parse_ship_config_value(value, version)?;
+    let listed = ids_of(config.modernization().iter().map(|id| id.raw()));
+    let modernizations = match value {
+        ArgValue::Blob(blob) => slotted_modernizations(blob, version).unwrap_or(listed),
+        _ => listed,
+    };
+    Some(Fitted {
+        ship_params_id: Some(config.ship_params_id().raw()),
+        units: ids_of(config.units().iter().map(|id| id.raw())),
+        modernizations,
+    })
+}
+
+fn ids_of(ids: impl IntoIterator<Item = u64>) -> Vec<u64> {
+    ids.into_iter().filter(|id| *id != 0).collect()
+}
+
+fn slotted_modernizations(blob: &[u8], version: &Version) -> Option<Vec<u64>> {
+    let words: Vec<u32> = blob
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
+        .collect();
+    let unit_count = usize::try_from(*words.get(SHIP_CONFIG_HEADER_WORDS)?).ok()?;
+    let spacer = usize::from(version.is_at_least(&UNIT_SPACER_SINCE));
+    let section = SHIP_CONFIG_HEADER_WORDS + 1 + unit_count + spacer;
+    let slots = *words
+        .get(section)
+        .filter(|slots| **slots <= MODERNIZATION_SLOTS_LIMIT)?;
+    let (fitted, _) = (0..slots).try_fold((Vec::new(), section + 1), |(fitted, at), _| {
+        let chosen = *words.get(at)?;
+        let owned = *words.get(at + 1)?;
+        let first_option = at + 2;
+        let next = first_option + usize::try_from(owned).ok()?;
+        let options = words.get(first_option..next)?;
+        let consistent =
+            owned <= MODERNIZATION_OPTIONS_LIMIT && (chosen == 0 || options.contains(&chosen));
+        consistent.then(|| ([fitted, vec![u64::from(chosen)]].concat(), next))
+    })?;
+    Some(ids_of(fitted))
+}
+
 fn vehicles_from(sightings: impl IntoIterator<Item = Sighting>) -> Vehicles {
     sightings
         .into_iter()
@@ -264,16 +388,24 @@ fn vehicles_from(sightings: impl IntoIterator<Item = Sighting>) -> Vehicles {
                 let merged = match vehicles.get(&id).cloned() {
                     Some(known) => Vehicle {
                         learned: newer_skills(known.learned, vehicle.learned),
+                        crew_params_id: vehicle.crew_params_id.or(known.crew_params_id),
                         ship_params_id: vehicle.ship_params_id.or(known.ship_params_id),
+                        units: newer_ids(known.units, vehicle.units),
+                        modernizations: newer_ids(known.modernizations, vehicle.modernizations),
                     },
                     None => vehicle,
                 };
                 with_vehicle(vehicles, id, merged)
             }
-            Sighting::Relearned { id, learned } => match vehicles.get(&id).cloned() {
+            Sighting::Relearned {
+                id,
+                learned,
+                crew_params_id,
+            } => match vehicles.get(&id).cloned() {
                 Some(known) => {
                     let relearned = Vehicle {
                         learned: newer_skills(known.learned, learned),
+                        crew_params_id: crew_params_id.or(known.crew_params_id),
                         ..known
                     };
                     with_vehicle(vehicles, id, relearned)
@@ -293,6 +425,10 @@ fn newer_skills(
     }
 }
 
+fn newer_ids(earlier: Vec<u64>, later: Vec<u64>) -> Vec<u64> {
+    if later.is_empty() { earlier } else { later }
+}
+
 fn with_vehicle(vehicles: Vehicles, id: i64, vehicle: Vehicle) -> Vehicles {
     vehicles.into_iter().chain([(id, vehicle)]).collect()
 }
@@ -302,6 +438,46 @@ fn builds_in(
     vehicles: &Vehicles,
     players: &[&Player],
 ) -> BTreeMap<String, CaptainBuild> {
+    friendly_vehicles(roster, vehicles, players)
+        .into_iter()
+        .map(|(player, vehicle)| {
+            let build = vehicle
+                .and_then(|vehicle| learned_by(player, vehicle))
+                .map_or(CaptainBuild::Unknown, |skills| CaptainBuild::Learned {
+                    skills,
+                });
+            (player.name.clone(), build)
+        })
+        .collect()
+}
+
+fn ship_builds_in(
+    roster: &[RawPlayer],
+    vehicles: &Vehicles,
+    players: &[&Player],
+) -> BTreeMap<String, ShipBuild> {
+    friendly_vehicles(roster, vehicles, players)
+        .into_iter()
+        .filter_map(|(player, vehicle)| {
+            let vehicle = vehicle?;
+            let skills = learned_by(player, vehicle)?;
+            let build = ShipBuild {
+                ship_params_id: player.ship_id,
+                skills,
+                crew_params_id: vehicle.crew_params_id,
+                units: vehicle.units.clone(),
+                modernizations: vehicle.modernizations.clone(),
+            };
+            Some((player.name.clone(), build))
+        })
+        .collect()
+}
+
+fn friendly_vehicles<'p, 'v>(
+    roster: &[RawPlayer],
+    vehicles: &'v Vehicles,
+    players: &[&'p Player],
+) -> Vec<(&'p Player, Option<&'v Vehicle>)> {
     let quoted: HashMap<String, &str> = players
         .iter()
         .map(|player| (format!("{:?}", player.name), player.name.as_str()))
@@ -323,16 +499,16 @@ fn builds_in(
                 .filter(|(name, _)| *name == player.name)
                 .map(|(_, raw)| *raw)
                 .collect();
-            let build = match (seats, entries.as_slice()) {
-                (1, [entry]) => build_of(player, entry, vehicles),
-                _ => CaptainBuild::Unknown,
+            let vehicle = match (seats, entries.as_slice()) {
+                (1, [entry]) => vehicle_of(entry, vehicles),
+                _ => None,
             };
-            (player.name.clone(), build)
+            (*player, vehicle)
         })
         .collect()
 }
 
-fn build_of(player: &Player, entry: &RawPlayer, vehicles: &Vehicles) -> CaptainBuild {
+fn vehicle_of<'v>(entry: &RawPlayer, vehicles: &'v Vehicles) -> Option<&'v Vehicle> {
     let ids: BTreeSet<i64> = entry
         .values()
         .map(String::as_str)
@@ -341,25 +517,19 @@ fn build_of(player: &Player, entry: &RawPlayer, vehicles: &Vehicles) -> CaptainB
         .collect();
     let matched: Vec<&Vehicle> = ids.iter().filter_map(|id| vehicles.get(id)).collect();
     match matched.as_slice() {
-        [vehicle] => learned_by(player, vehicle),
-        _ => CaptainBuild::Unknown,
+        [vehicle] => Some(*vehicle),
+        _ => None,
     }
 }
 
-fn learned_by(player: &Player, vehicle: &Vehicle) -> CaptainBuild {
+fn learned_by(player: &Player, vehicle: &Vehicle) -> Option<Vec<u8>> {
     let sails_this_ship = vehicle.ship_params_id.is_none_or(|id| id == player.ship_id);
-    let skills = player
+    let slot = player
         .ship
         .as_ref()
-        .and_then(|ship| class_slot(ship.class))
-        .zip(vehicle.learned.as_ref())
-        .and_then(|(slot, learned)| learned.get(slot));
-    match skills {
-        Some(skills) if sails_this_ship => CaptainBuild::Learned {
-            skills: skills.clone(),
-        },
-        _ => CaptainBuild::Unknown,
-    }
+        .and_then(|ship| class_slot(ship.class))?;
+    let skills = vehicle.learned.as_ref()?.get(slot)?;
+    sails_this_ship.then(|| skills.clone())
 }
 
 fn class_slot(class: ShipClass) -> Option<usize> {
@@ -399,6 +569,9 @@ mod tests {
     use crate::model::{PlayerStats, Relation, Ship};
 
     const SHIP_ID: u64 = 4_181_895_088;
+    const CREW_ID: u64 = 3_865_224_400;
+    const HULL_ID: u64 = 4_260_032_400;
+    const MODERNIZATION_ID: u64 = 4_260_000_016;
     const NAME_AT: i64 = 26;
     const VEHICLE_AT: i64 = NAME_AT + 9;
     const CRUISER_BUILD: [&[u8]; 6] = [&[], &[], &[3, 8, 12, 17, 23, 25, 27, 47], &[], &[], &[]];
@@ -452,7 +625,10 @@ mod tests {
     fn vehicle_with(per_class: [&[u8]; 6]) -> Vehicle {
         Vehicle {
             learned: Some(per_class.iter().map(|skills| skills.to_vec()).collect()),
+            crew_params_id: Some(CREW_ID),
             ship_params_id: Some(SHIP_ID),
+            units: vec![HULL_ID],
+            modernizations: vec![MODERNIZATION_ID],
         }
     }
 
@@ -525,10 +701,11 @@ mod tests {
         let relearned = Sighting::Relearned {
             id: 7,
             learned: Some(vec![vec![], vec![], vec![2, 5]]),
+            crew_params_id: None,
         };
         let expected = Vehicle {
             learned: Some(vec![vec![], vec![], vec![2, 5]]),
-            ship_params_id: Some(SHIP_ID),
+            ..vehicle_with([&[], &[], &[1], &[], &[], &[]])
         };
         assert_eq!(
             vehicles_from([created, relearned]),
@@ -547,10 +724,12 @@ mod tests {
             Sighting::Relearned {
                 id: 7,
                 learned: Some(vec![vec![]; 6]),
+                crew_params_id: None,
             },
             Sighting::Relearned {
                 id: 7,
                 learned: None,
+                crew_params_id: None,
             },
             Sighting::Created {
                 id: 7,
@@ -565,6 +744,7 @@ mod tests {
         let stray = Sighting::Relearned {
             id: 7,
             learned: Some(vec![vec![1]]),
+            crew_params_id: None,
         };
         assert_eq!(vehicles_from([stray]), Vehicles::new());
     }
@@ -724,5 +904,161 @@ mod tests {
             ),
             builds(&[("Rook", CaptainBuild::Unknown)])
         );
+    }
+
+    const ARTILLERY_ID: u32 = 4_260_032_401;
+    const FITTED_IN_SLOT_ONE: u32 = 4_260_000_001;
+    const OWNED_IN_SLOT_ONE: u32 = 4_260_000_002;
+    const FITTED_IN_SLOT_THREE: u32 = 4_260_000_003;
+    const OWNED_IN_SLOT_THREE: u32 = 4_260_000_004;
+
+    fn word(id: u64) -> u32 {
+        u32::try_from(id).unwrap()
+    }
+
+    fn blob(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    fn current_version() -> Version {
+        Version::try_from_client_exe("15,11,0,13699633").unwrap()
+    }
+
+    #[test]
+    fn the_commander_is_read_from_the_crew_parameters() {
+        let parameters = ArgValue::FixedDict(HashMap::from([
+            (CREW_PARAMS_ID, ArgValue::Uint32(word(CREW_ID))),
+            (LEARNED_SKILLS, ArgValue::Array(vec![])),
+        ]));
+        assert_eq!(crew_params_id(&parameters), Some(CREW_ID));
+        let unassigned =
+            ArgValue::FixedDict(HashMap::from([(CREW_PARAMS_ID, ArgValue::Uint32(0))]));
+        assert_eq!(crew_params_id(&unassigned), None);
+        assert_eq!(crew_params_id(&ArgValue::Uint8(0)), None);
+    }
+
+    #[test]
+    fn the_upgrade_fitted_in_each_slot_is_read_from_a_slotted_ship_configuration() {
+        let config = blob(&[
+            1,
+            word(SHIP_ID),
+            21,
+            3,
+            word(HULL_ID),
+            ARTILLERY_ID,
+            0,
+            0,
+            3,
+            FITTED_IN_SLOT_ONE,
+            2,
+            FITTED_IN_SLOT_ONE,
+            OWNED_IN_SLOT_ONE,
+            0,
+            1,
+            OWNED_IN_SLOT_ONE,
+            FITTED_IN_SLOT_THREE,
+            2,
+            OWNED_IN_SLOT_THREE,
+            FITTED_IN_SLOT_THREE,
+            0,
+        ]);
+        assert_eq!(
+            fitted_in(&ArgValue::Blob(&config), &current_version()),
+            Some(Fitted {
+                ship_params_id: Some(SHIP_ID),
+                units: vec![HULL_ID, u64::from(ARTILLERY_ID)],
+                modernizations: vec![
+                    u64::from(FITTED_IN_SLOT_ONE),
+                    u64::from(FITTED_IN_SLOT_THREE)
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_ship_configuration_claiming_more_upgrade_slots_than_any_ship_has_is_not_read_as_slotted() {
+        let header = [1, word(SHIP_ID), 21, 3, word(HULL_ID), ARTILLERY_ID, 0, 0];
+        let slotted = |slots: u32| {
+            let empty_slots = vec![0; usize::try_from(slots * 2).unwrap()];
+            let words = [header.as_slice(), &[slots], &empty_slots].concat();
+            slotted_modernizations(&blob(&words), &current_version())
+        };
+        assert_eq!(slotted(MODERNIZATION_SLOTS_LIMIT), Some(Vec::new()));
+        assert_eq!(slotted(MODERNIZATION_SLOTS_LIMIT + 1), None);
+    }
+
+    #[test]
+    fn a_ship_configuration_listing_its_upgrades_plainly_is_read_as_listed() {
+        let config = blob(&[
+            1,
+            word(SHIP_ID),
+            9,
+            1,
+            word(HULL_ID),
+            0,
+            2,
+            FITTED_IN_SLOT_ONE,
+            FITTED_IN_SLOT_THREE,
+        ]);
+        let fitted = fitted_in(&ArgValue::Blob(&config), &current_version()).unwrap();
+        assert_eq!(
+            fitted.modernizations,
+            vec![
+                u64::from(FITTED_IN_SLOT_ONE),
+                u64::from(FITTED_IN_SLOT_THREE)
+            ]
+        );
+        assert_eq!(fitted.units, vec![HULL_ID]);
+    }
+
+    #[test]
+    fn a_new_commander_seen_later_replaces_the_one_the_vehicle_was_created_with() {
+        let created = Sighting::Created {
+            id: 7,
+            vehicle: vehicle_with(CRUISER_BUILD),
+        };
+        let reassigned = Sighting::Relearned {
+            id: 7,
+            learned: None,
+            crew_params_id: Some(CREW_ID + 1),
+        };
+        let expected = Vehicle {
+            crew_params_id: Some(CREW_ID + 1),
+            ..vehicle_with(CRUISER_BUILD)
+        };
+        assert_eq!(
+            vehicles_from([created, reassigned]),
+            vehicles(&[(7, expected)])
+        );
+    }
+
+    #[test]
+    fn ship_builds_are_given_for_allies_whose_skills_are_known_and_never_for_enemies() {
+        let players = [
+            player("Rook", Relation::Me, ShipClass::Cruiser),
+            player("Knight", Relation::Ally, ShipClass::Cruiser),
+            player("King", Relation::Enemy, ShipClass::Cruiser),
+        ];
+        let roster = [
+            seated("Rook", 500_101),
+            seated("Knight", 500_202),
+            seated("King", 500_303),
+        ];
+        let sighted = vehicles(&[
+            (500_101, vehicle_with(CRUISER_BUILD)),
+            (500_303, vehicle_with(CRUISER_BUILD)),
+        ]);
+        let borrowed: Vec<&Player> = players.iter().collect();
+        let expected = BTreeMap::from([(
+            "Rook".to_owned(),
+            ShipBuild {
+                ship_params_id: SHIP_ID,
+                skills: vec![3, 8, 12, 17, 23, 25, 27, 47],
+                crew_params_id: Some(CREW_ID),
+                units: vec![HULL_ID],
+                modernizations: vec![MODERNIZATION_ID],
+            },
+        )]);
+        assert_eq!(ship_builds_in(&roster, &sighted, &borrowed), expected);
     }
 }

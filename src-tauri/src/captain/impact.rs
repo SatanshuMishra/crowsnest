@@ -1,22 +1,32 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::thread;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use tokio::sync::{Mutex, oneshot};
 use wowsunpack::Rc;
-use wowsunpack::data::Version;
-use wowsunpack::game_data::load_game_resources;
+use wowsunpack::data::{ResourceLoader, Version};
+use wowsunpack::game_assets::GuiAsset;
+use wowsunpack::game_data::{load_game_resources, translations_path};
 use wowsunpack::game_params::keys::{
     UC_TYPE_ARTILLERY, UC_TYPE_ENGINE, UC_TYPE_HULL, UC_TYPE_SUO, UC_TYPE_TORPEDOES,
 };
 use wowsunpack::game_params::provider::GameMetadataProvider;
 use wowsunpack::game_params::skill_grid_data::skill_grid;
+use wowsunpack::game_params::translations::{
+    generated_param_description, translate_exterior, translate_module,
+};
 use wowsunpack::game_params::ttx::components::ShipTtxComponents;
 use wowsunpack::game_params::ttx::effects::TriggerCondition;
 use wowsunpack::game_params::ttx::labels::TtxStat;
 use wowsunpack::game_params::ttx::model::StatRow;
+use wowsunpack::game_params::ttx::modifiers::ModifierBundle;
 use wowsunpack::game_params::ttx::{
     EffectActivation, EffectId, EffectKind, EffectsState, HealthFraction, Loadout,
     ShipUpgradeSelection,
@@ -28,19 +38,22 @@ use wowsunpack::game_params::types::{
 use wowsunpack::game_types::GameParamId;
 
 use crate::arena::division::PARSER_STACK;
-use crate::captain::loadout::{AlliedBuilds, ShipBuild};
+use crate::captain::loadout::{AlliedBuilds, EXTERIORS_LIMIT, ShipBuild, UPGRADE_SLOTS_LIMIT};
 use crate::model::{
-    CaptainImpacts, ImpactEffect, ImpactLine, ImpactUnit, SkillCondition, SkillImpact,
+    CaptainImpacts, ImpactEffect, ImpactLine, ImpactUnit, LoadoutItem, ShipLoadout, SkillCondition,
+    SkillImpact,
 };
 
-pub const IMPACTS_UNAVAILABLE: &str =
-    "Crowsnest could not work out what the captain skills change on these ships.";
+pub const IMPACTS_UNAVAILABLE: &str = "Crowsnest could not work out what the captain skills, upgrades and signal flags change on these ships.";
 
 const HALF_HEALTH: f32 = 0.5;
 const ONE_STACK: u32 = 1;
 const UNCHANGED_WITHIN: f32 = 1e-6;
 const PERCENT_PER_FRACTION: f64 = 100.0;
 const UNKNOWN_CONSUMABLE: &str = "Consumable";
+const UNKNOWN_UPGRADE: &str = "Unknown upgrade";
+const PNG_DATA_URL: &str = "data:image/png;base64,";
+const NO_BREAK_SPACE: char = '\u{a0}';
 
 const CONSUMABLE_NAMES: [(&str, &str); 27] = [
     ("activeManeuvering", "Evasive Maneuvers"),
@@ -74,7 +87,8 @@ const CONSUMABLE_NAMES: [(&str, &str); 27] = [
 
 const AMMO_NAMES: [(&str, &str); 3] = [("HE", "HE"), ("AP", "AP"), ("CS", "SAP")];
 
-type Upgrades = Vec<(String, Vec<CrewSkillModifier>)>;
+type Modernizations = Vec<(String, Vec<CrewSkillModifier>)>;
+type ImpactError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Helps {
@@ -107,9 +121,34 @@ struct Situation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct Variant {
+    skills: Vec<u8>,
+    layers: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Sides {
-    before: Vec<u8>,
-    after: Vec<u8>,
+    before: Variant,
+    after: Variant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    Upgrade,
+    Signal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Empty,
+    Unknown(u64),
+    Fitted(usize),
+}
+
+struct Layered<F> {
+    full: Variant,
+    full_rows: Vec<StatRow>,
+    rows: F,
 }
 
 struct Computed {
@@ -181,10 +220,7 @@ async fn compute_off_thread(
 
 fn guarded(game_root: &Path, builds: &AlliedBuilds) -> Result<CaptainImpacts, &'static str> {
     match panic::catch_unwind(AssertUnwindSafe(|| impacts_in_game(game_root, builds))) {
-        Ok(Ok(players)) => Ok(CaptainImpacts {
-            battle_id: builds.battle_id.clone(),
-            players,
-        }),
+        Ok(Ok(impacts)) => Ok(impacts),
         Ok(Err(error)) => {
             log::warn!("captain skill impacts are unavailable: {error}");
             Err(IMPACTS_UNAVAILABLE)
@@ -198,73 +234,143 @@ fn guarded(game_root: &Path, builds: &AlliedBuilds) -> Result<CaptainImpacts, &'
     }
 }
 
-fn impacts_in_game(
-    game_root: &Path,
-    builds: &AlliedBuilds,
-) -> Result<BTreeMap<String, Vec<SkillImpact>>, Box<dyn std::error::Error + Send + Sync>> {
+fn impacts_in_game(game_root: &Path, builds: &AlliedBuilds) -> Result<CaptainImpacts, ImpactError> {
     if builds.ships.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(CaptainImpacts {
+            battle_id: builds.battle_id.clone(),
+            players: BTreeMap::new(),
+            icons: BTreeMap::new(),
+        });
     }
-    let resources = load_game_resources(game_root, &builds.version)?;
+    let version = builds.version;
+    let resources = load_game_resources(game_root, &version)?;
     let provider = GameMetadataProvider::from_vfs(&resources.vfs)?;
-    Ok(builds
+    let text = translated(&provider, game_root, &version);
+    let players: BTreeMap<String, ShipLoadout> = builds
         .ships
         .iter()
         .filter_map(|(name, build)| {
-            Some((name.clone(), impacts_for(build, &provider, builds.version)?))
+            Some((name.clone(), loadout_for(build, &provider, text, version)?))
         })
-        .collect())
+        .collect();
+    let icons = icons_of(&players, |asset| asset.read(&resources.vfs, Some(&version)));
+    Ok(CaptainImpacts {
+        battle_id: builds.battle_id.clone(),
+        players,
+        icons,
+    })
 }
 
-fn impacts_for(
+fn translated<'p>(
+    provider: &'p GameMetadataProvider,
+    game_root: &Path,
+    version: &Version,
+) -> Option<&'p dyn ResourceLoader> {
+    match load_translations(provider, game_root, version) {
+        Ok(()) => Some(provider),
+        Err(error) => {
+            log::warn!("upgrade and signal flag names are unavailable: {error}");
+            None
+        }
+    }
+}
+
+fn load_translations(
+    provider: &GameMetadataProvider,
+    game_root: &Path,
+    version: &Version,
+) -> Result<(), ImpactError> {
+    let build = version
+        .build_number()
+        .ok_or("the game version has no build number")?;
+    let translations = File::open(translations_path(game_root, build))?;
+    provider.set_translations(gettext::Catalog::parse(translations)?);
+    Ok(())
+}
+
+fn loadout_for(
     build: &ShipBuild,
     provider: &dyn GameParamProvider,
+    text: Option<&dyn ResourceLoader>,
     version: Version,
-) -> Option<Vec<SkillImpact>> {
+) -> Option<ShipLoadout> {
     let param = provider.game_param_by_id(GameParamId::from(build.ship_params_id))?;
-    let ship = FittedShip {
-        param: &param,
-        species: param
-            .species()
-            .and_then(|species| species.known().copied())?,
-        level: param.vehicle()?.level(),
-        selection: selection_of(&param, &build.units, provider),
-        upgrades: upgrades_of(&build.modernizations, provider),
-    };
+    let ship = FittedShip::of(&param, &build.units, provider)?;
     let crew = crew_param(build.crew_params_id, provider)?;
     let skills = crew.crew()?.skills()?;
-    let by_id: HashMap<u8, &CrewSkill> = skills
+    let (slots, fitted) = slots_of(within(&build.upgrades, UPGRADE_SLOTS_LIMIT), provider);
+    let equipped: Vec<Rc<Param>> = fitted
         .iter()
-        .filter_map(|skill| Some((u8::try_from(skill.skill_type().raw()).ok()?, skill)))
+        .cloned()
+        .chain(signal_flags(
+            within(&build.exteriors, EXTERIORS_LIMIT),
+            provider,
+        ))
         .collect();
-    let pick = |ids: &[u8]| -> Vec<CrewSkill> {
-        ids.iter()
-            .filter_map(|id| by_id.get(id).map(|skill| (*skill).clone()))
-            .collect()
-    };
-    ship.rows(
-        &pick(&build.skills),
-        &EffectsState::default(),
-        provider,
-        version,
-    )?;
-    let grid: Vec<&CrewSkill> = skill_grid(&version, ship.species)?
+    let modernizations = modernizations_of(&equipped, ship.species, version);
+    let full = full_build(&build.skills, equipped.len());
+    let layered = Layered::new(full, |variant: &Variant, state: &EffectsState| {
+        let chosen: Modernizations = variant
+            .layers
+            .iter()
+            .filter_map(|at| modernizations.get(*at).cloned())
+            .collect();
+        ship.rows(
+            &picked(skills, &variant.skills),
+            &chosen,
+            state,
+            provider,
+            version,
+        )
+    });
+    if layered.is_none() {
+        log::warn!("the full build of {} could not be worked out", param.name());
+    }
+    let items: Vec<LoadoutItem> = equipped
         .iter()
-        .filter_map(|slot| {
-            skills
-                .iter()
-                .find(|skill| skill.internal_name().as_str() == slot.skill)
+        .zip(&modernizations)
+        .enumerate()
+        .map(|(at, (param, (_, modifiers)))| {
+            let kind = if at < fitted.len() {
+                ItemKind::Upgrade
+            } else {
+                ItemKind::Signal
+            };
+            let lines = match &layered {
+                Some(layered) if !modifiers.is_empty() => layered
+                    .lines(&layer_sides(&layered.full, at), None)
+                    .unwrap_or_else(|| {
+                        log::warn!("the build without {} could not be worked out", param.name());
+                        Vec::new()
+                    }),
+                _ => Vec::new(),
+            };
+            item_of(param, kind, lines, ship.species, text, version)
         })
         .collect();
-    Some(
-        grid.into_iter()
-            .filter_map(|skill| {
-                let id = u8::try_from(skill.skill_type().raw()).ok()?;
-                let Sides { before, after } = sides(&build.skills, id);
-                ship.impact_of(skill, id, &pick(&before), &pick(&after), provider, version)
-            })
-            .collect(),
-    )
+    Some(ShipLoadout {
+        skills: layered
+            .as_ref()
+            .map(|layered| ship.skill_impacts(layered, skills, provider, version))
+            .unwrap_or_default(),
+        upgrades: slots.iter().map(|slot| slot_item(*slot, &items)).collect(),
+        signals: items.iter().skip(fitted.len()).cloned().collect(),
+    })
+}
+
+fn within<T>(items: &[T], limit: usize) -> &[T] {
+    items.get(..limit).unwrap_or(items)
+}
+
+fn picked(skills: &[CrewSkill], ids: &[u8]) -> Vec<CrewSkill> {
+    ids.iter()
+        .filter_map(|id| {
+            skills
+                .iter()
+                .find(|skill| u8::try_from(skill.skill_type().raw()).ok() == Some(*id))
+                .cloned()
+        })
+        .collect()
 }
 
 fn crew_param(id: Option<u64>, provider: &dyn GameParamProvider) -> Option<Rc<Param>> {
@@ -280,12 +386,167 @@ fn crew_param(id: Option<u64>, provider: &dyn GameParamProvider) -> Option<Rc<Pa
         })
 }
 
-fn upgrades_of(ids: &[u64], provider: &dyn GameParamProvider) -> Upgrades {
-    ids.iter()
-        .filter_map(|id| {
-            let param = provider.game_param_by_id(GameParamId::from(*id))?;
-            let modifiers = param.modernization()?.modifiers().to_vec();
-            (!modifiers.is_empty()).then(|| (param.name().to_owned(), modifiers))
+fn slots_of(
+    upgrades: &[Option<u64>],
+    provider: &dyn GameParamProvider,
+) -> (Vec<Slot>, Vec<Rc<Param>>) {
+    upgrades.iter().fold(
+        (Vec::new(), Vec::new()),
+        |(slots, fitted), upgrade| match upgrade.map(|id| (id, upgrade_param(id, provider))) {
+            None => ([slots, vec![Slot::Empty]].concat(), fitted),
+            Some((id, None)) => ([slots, vec![Slot::Unknown(id)]].concat(), fitted),
+            Some((_, Some(param))) => {
+                let slot = Slot::Fitted(fitted.len());
+                ([slots, vec![slot]].concat(), [fitted, vec![param]].concat())
+            }
+        },
+    )
+}
+
+fn upgrade_param(id: u64, provider: &dyn GameParamProvider) -> Option<Rc<Param>> {
+    provider
+        .game_param_by_id(GameParamId::from(id))
+        .filter(|param| param.modernization().is_some())
+}
+
+fn signal_flags(exteriors: &[u64], provider: &dyn GameParamProvider) -> Vec<Rc<Param>> {
+    exteriors
+        .iter()
+        .filter_map(|id| provider.game_param_by_id(GameParamId::from(*id)))
+        .filter(|param| is_signal_flag(param))
+        .collect()
+}
+
+fn is_signal_flag(param: &Param) -> bool {
+    param.species().and_then(|species| species.known()) == Some(&Species::Flags)
+}
+
+fn modernizations_of(equipped: &[Rc<Param>], species: Species, version: Version) -> Modernizations {
+    equipped
+        .iter()
+        .map(|param| {
+            let kept = classifiable(modifiers_of(param), species, version);
+            (param.name().to_owned(), kept)
+        })
+        .collect()
+}
+
+fn modifiers_of(param: &Param) -> &[CrewSkillModifier] {
+    param
+        .modernization()
+        .map(|upgrade| upgrade.modifiers())
+        .or_else(|| param.exterior().map(|exterior| exterior.modifiers()))
+        .unwrap_or_default()
+}
+
+fn classifiable(
+    modifiers: &[CrewSkillModifier],
+    species: Species,
+    version: Version,
+) -> Vec<CrewSkillModifier> {
+    modifiers
+        .iter()
+        .filter(|modifier| {
+            ModifierBundle::from_modifiers(slice::from_ref(*modifier), species, version).is_ok()
+        })
+        .cloned()
+        .collect()
+}
+
+fn item_of(
+    param: &Param,
+    kind: ItemKind,
+    lines: Vec<ImpactLine>,
+    species: Species,
+    text: Option<&dyn ResourceLoader>,
+    version: Version,
+) -> LoadoutItem {
+    let name = text
+        .and_then(|loader| translated_name(param, kind, loader))
+        .map_or_else(|| param.name().to_owned(), |name| plain_spaces(&name));
+    let effects = text
+        .and_then(|loader| generated_param_description(param, species, loader, version))
+        .map(|description| effect_lines(&description))
+        .unwrap_or_default();
+    LoadoutItem {
+        key: param.name().to_owned(),
+        name,
+        effects,
+        lines,
+    }
+}
+
+fn translated_name(param: &Param, kind: ItemKind, loader: &dyn ResourceLoader) -> Option<String> {
+    let name = match kind {
+        ItemKind::Upgrade => translate_module(param.name(), loader).0,
+        ItemKind::Signal => translate_exterior(param, loader).0,
+    };
+    name.filter(|name| !name.trim().is_empty())
+}
+
+fn unknown_upgrade(id: u64) -> LoadoutItem {
+    LoadoutItem {
+        key: id.to_string(),
+        name: UNKNOWN_UPGRADE.to_owned(),
+        effects: Vec::new(),
+        lines: Vec::new(),
+    }
+}
+
+fn slot_item(slot: Slot, items: &[LoadoutItem]) -> Option<LoadoutItem> {
+    match slot {
+        Slot::Empty => None,
+        Slot::Unknown(id) => Some(unknown_upgrade(id)),
+        Slot::Fitted(at) => items.get(at).cloned(),
+    }
+}
+
+fn effect_lines(description: &str) -> Vec<String> {
+    description
+        .lines()
+        .map(|line| plain_spaces(line.trim()))
+        .filter(|line| line.chars().any(|letter| letter.is_ascii_digit()))
+        .collect()
+}
+
+fn plain_spaces(text: &str) -> String {
+    text.replace(NO_BREAK_SPACE, " ")
+}
+
+fn icons_of(
+    players: &BTreeMap<String, ShipLoadout>,
+    read: impl Fn(&GuiAsset<'_>) -> Option<Vec<u8>>,
+) -> BTreeMap<String, String> {
+    icon_keys(players)
+        .into_iter()
+        .filter_map(|(key, kind)| {
+            let asset = match kind {
+                ItemKind::Upgrade => GuiAsset::Modernization(&key),
+                ItemKind::Signal => GuiAsset::SignalFlag(&key),
+            };
+            let png = read(&asset)?;
+            Some((
+                key.clone(),
+                format!("{PNG_DATA_URL}{}", STANDARD.encode(png)),
+            ))
+        })
+        .collect()
+}
+
+fn icon_keys(players: &BTreeMap<String, ShipLoadout>) -> BTreeMap<String, ItemKind> {
+    players
+        .values()
+        .flat_map(|loadout| {
+            let upgrades = loadout
+                .upgrades
+                .iter()
+                .flatten()
+                .map(|item| (item.key.clone(), ItemKind::Upgrade));
+            let signals = loadout
+                .signals
+                .iter()
+                .map(|item| (item.key.clone(), ItemKind::Signal));
+            upgrades.chain(signals)
         })
         .collect()
 }
@@ -356,20 +617,33 @@ struct FittedShip<'a> {
     species: Species,
     level: u32,
     selection: ShipUpgradeSelection,
-    upgrades: Upgrades,
+}
+
+impl<'a> FittedShip<'a> {
+    fn of(param: &'a Param, units: &[u64], provider: &dyn GameParamProvider) -> Option<Self> {
+        Some(Self {
+            param,
+            species: param
+                .species()
+                .and_then(|species| species.known().copied())?,
+            level: param.vehicle()?.level(),
+            selection: selection_of(param, units, provider),
+        })
+    }
 }
 
 impl FittedShip<'_> {
     fn rows(
         &self,
         skills: &[CrewSkill],
+        modernizations: &[(String, Vec<CrewSkillModifier>)],
         state: &EffectsState,
         provider: &dyn GameParamProvider,
         version: Version,
     ) -> Option<Vec<StatRow>> {
         let loadout = Loadout {
             skills,
-            modernizations: &self.upgrades,
+            modernizations,
             ship: self.param,
         };
         let modifiers = loadout
@@ -403,26 +677,51 @@ impl FittedShip<'_> {
         .or_else(|| health_scaled(skill.internal_name(), skill.skill_type()))
     }
 
-    fn impact_of(
+    fn skill_impacts<F>(
         &self,
-        skill: &CrewSkill,
-        id: u8,
-        before: &[CrewSkill],
-        after: &[CrewSkill],
+        layered: &Layered<F>,
+        skills: &[CrewSkill],
         provider: &dyn GameParamProvider,
         version: Version,
-    ) -> Option<SkillImpact> {
+    ) -> Vec<SkillImpact>
+    where
+        F: Fn(&Variant, &EffectsState) -> Option<Vec<StatRow>>,
+    {
+        let Some(grid) = skill_grid(&version, self.species) else {
+            return Vec::new();
+        };
+        grid.iter()
+            .filter_map(|slot| {
+                skills
+                    .iter()
+                    .find(|skill| skill.internal_name().as_str() == slot.skill)
+            })
+            .filter_map(|skill| {
+                let id = u8::try_from(skill.skill_type().raw()).ok()?;
+                self.impact_of(layered, skill, id, provider, version)
+            })
+            .collect()
+    }
+
+    fn impact_of<F>(
+        &self,
+        layered: &Layered<F>,
+        skill: &CrewSkill,
+        id: u8,
+        provider: &dyn GameParamProvider,
+        version: Version,
+    ) -> Option<SkillImpact>
+    where
+        F: Fn(&Variant, &EffectsState) -> Option<Vec<StatRow>>,
+    {
         let situation = self.situation_of(skill, provider, version);
-        let state = situation.map_or_else(EffectsState::default, |situation| {
+        let state = situation.map(|situation| {
             EffectsState::default().set(
                 EffectId::Skill(skill.internal_name().clone()),
                 situation.activation,
             )
         });
-        let lines = lines_between(
-            &self.rows(before, &state, provider, version)?,
-            &self.rows(after, &state, provider, version)?,
-        );
+        let lines = layered.lines(&skill_sides(&layered.full, id), state.as_ref())?;
         let condition = situation.map(|situation| situation.condition);
         (!lines.is_empty()).then_some(SkillImpact {
             id,
@@ -432,10 +731,86 @@ impl FittedShip<'_> {
     }
 }
 
-fn sides(learned: &[u8], skill: u8) -> Sides {
-    let before: Vec<u8> = learned.iter().copied().filter(|id| *id != skill).collect();
-    let after = before.iter().copied().chain([skill]).collect();
-    Sides { before, after }
+impl<F> Layered<F>
+where
+    F: Fn(&Variant, &EffectsState) -> Option<Vec<StatRow>>,
+{
+    fn new(full: Variant, rows: F) -> Option<Self> {
+        let full_rows = rows(&full, &EffectsState::default())?;
+        Some(Self {
+            full,
+            full_rows,
+            rows,
+        })
+    }
+
+    fn rows_of(
+        &self,
+        variant: &Variant,
+        state: Option<&EffectsState>,
+    ) -> Option<Cow<'_, [StatRow]>> {
+        match state {
+            None if *variant == self.full => Some(Cow::Borrowed(self.full_rows.as_slice())),
+            None => (self.rows)(variant, &EffectsState::default()).map(Cow::Owned),
+            Some(state) => (self.rows)(variant, state).map(Cow::Owned),
+        }
+    }
+
+    fn lines(&self, sides: &Sides, state: Option<&EffectsState>) -> Option<Vec<ImpactLine>> {
+        let before = self.rows_of(&sides.before, state)?;
+        let after = self.rows_of(&sides.after, state)?;
+        Some(lines_between(&before, &after))
+    }
+}
+
+fn full_build(learned: &[u8], layers: usize) -> Variant {
+    Variant {
+        skills: learned.to_vec(),
+        layers: (0..layers).collect(),
+    }
+}
+
+fn skill_sides(full: &Variant, skill: u8) -> Sides {
+    if full.skills.contains(&skill) {
+        let without = Variant {
+            skills: full
+                .skills
+                .iter()
+                .copied()
+                .filter(|id| *id != skill)
+                .collect(),
+            ..full.clone()
+        };
+        Sides {
+            before: without,
+            after: full.clone(),
+        }
+    } else {
+        let with = Variant {
+            skills: full.skills.iter().copied().chain([skill]).collect(),
+            ..full.clone()
+        };
+        Sides {
+            before: full.clone(),
+            after: with,
+        }
+    }
+}
+
+fn layer_sides(full: &Variant, without: usize) -> Sides {
+    let rest = Variant {
+        layers: full
+            .layers
+            .iter()
+            .copied()
+            .filter(|at| *at != without)
+            .collect(),
+        ..full.clone()
+    };
+    Sides {
+        before: rest,
+        after: full.clone(),
+    }
 }
 
 fn situation(kind: &EffectKind) -> Option<Situation> {
@@ -778,10 +1153,13 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::atomic::{self, AtomicUsize};
 
+    use wowsunpack::data::TranslationKey;
     use wowsunpack::game_params::ttx::components::{EngineComponentStats, HullComponentStats};
     use wowsunpack::game_params::ttx::model::{AmmoCount, Hp, Knots, Seconds, StatValue};
-    use wowsunpack::game_params::types::Km;
+    use wowsunpack::game_params::types::{Exterior, Km, Modernization, ParamData};
     use wowsunpack::game_types::Consumable;
+    use wowsunpack::recognized::Recognized;
+    use wowsunpack::rpc::entitydefs::EntitySpec;
 
     use super::*;
 
@@ -852,7 +1230,8 @@ mod tests {
                         skills: vec![12],
                         crew_params_id: None,
                         units: Vec::new(),
-                        modernizations: Vec::new(),
+                        upgrades: Vec::new(),
+                        exteriors: Vec::new(),
                     };
                     ((*name).to_owned(), build)
                 })
@@ -870,23 +1249,105 @@ mod tests {
             players: builds
                 .ships
                 .into_keys()
-                .map(|name| (name, Vec::new()))
+                .map(|name| (name, unequipped()))
                 .collect(),
+            icons: BTreeMap::new(),
         })
     }
 
-    #[test]
-    fn a_learned_skill_is_weighed_against_the_build_without_it() {
-        let Sides { before, after } = sides(&[3, 8, 12], 8);
-        assert_eq!(sorted(before), vec![3, 12]);
-        assert_eq!(sorted(after), vec![3, 8, 12]);
+    fn unequipped() -> ShipLoadout {
+        ShipLoadout {
+            skills: Vec::new(),
+            upgrades: Vec::new(),
+            signals: Vec::new(),
+        }
     }
 
     #[test]
-    fn a_skill_not_learned_is_weighed_as_an_addition_to_the_build() {
-        let Sides { before, after } = sides(&[3, 8, 12], 25);
-        assert_eq!(sorted(before), vec![3, 8, 12]);
-        assert_eq!(sorted(after), vec![3, 8, 12, 25]);
+    fn a_learned_skill_is_weighed_against_the_full_build_without_it() {
+        let full = full_build(&[3, 8, 12], 2);
+        let Sides { before, after } = skill_sides(&full, 8);
+        assert_eq!(
+            before,
+            Variant {
+                skills: vec![3, 12],
+                layers: vec![0, 1],
+            }
+        );
+        assert_eq!(after, full);
+    }
+
+    #[test]
+    fn a_skill_not_learned_is_weighed_as_an_addition_to_the_full_build() {
+        let full = full_build(&[3, 8, 12], 2);
+        let Sides { before, after } = skill_sides(&full, 25);
+        assert_eq!(before, full);
+        assert_eq!(sorted(after.skills), vec![3, 8, 12, 25]);
+        assert_eq!(after.layers, vec![0, 1]);
+    }
+
+    #[test]
+    fn a_fitted_upgrade_or_flown_flag_is_weighed_against_the_full_build_without_it() {
+        let full = full_build(&[3, 8], 3);
+        let Sides { before, after } = layer_sides(&full, 1);
+        assert_eq!(
+            before,
+            Variant {
+                skills: vec![3, 8],
+                layers: vec![0, 2],
+            }
+        );
+        assert_eq!(after, full);
+    }
+
+    #[test]
+    fn every_card_for_what_a_ship_carries_ends_at_the_full_build_value_of_each_stat() {
+        let weights = [0.4_f32, 0.7, 1.3];
+        let order_sensitive = |variant: &Variant, _: &EffectsState| {
+            let skilled = variant
+                .skills
+                .iter()
+                .fold(30.0_f32, |speed, id| speed * 1.01 + f32::from(*id) / 100.0);
+            let speed = variant
+                .layers
+                .iter()
+                .fold(skilled, |speed, at| speed * 1.05 + weights[*at]);
+            Some(vec![
+                row(TtxStat::Speed, None, knots(speed)),
+                row(TtxStat::SeaDetection, None, km(40.0 - speed / 4.0)),
+            ])
+        };
+        let layered =
+            Layered::new(full_build(&[3, 8, 12], weights.len()), order_sensitive).unwrap();
+        let stock = [
+            row(TtxStat::Speed, None, knots(0.0)),
+            row(TtxStat::SeaDetection, None, km(0.0)),
+        ];
+        let full: HashMap<String, f64> = lines_between(&stock, &layered.full_rows)
+            .into_iter()
+            .map(|line| (line.label, line.after))
+            .collect();
+        let carried = [3_u8, 8, 12]
+            .iter()
+            .map(|id| skill_sides(&layered.full, *id))
+            .chain((0..weights.len()).map(|at| layer_sides(&layered.full, at)));
+        for sides in carried {
+            let lines = layered.lines(&sides, None).unwrap();
+            assert_eq!(
+                labels(&lines),
+                ["Top speed", "Detection by sea"],
+                "{sides:?}"
+            );
+            for line in &lines {
+                assert_eq!(Some(&line.after), full.get(&line.label), "{sides:?}");
+            }
+        }
+        let unlearned = layered
+            .lines(&skill_sides(&layered.full, 25), None)
+            .unwrap();
+        for line in &unlearned {
+            assert_eq!(Some(&line.before), full.get(&line.label));
+        }
     }
 
     #[test]
@@ -1255,6 +1716,345 @@ mod tests {
         );
     }
 
+    const CONCEALMENT: &str = "PCM027_ConcealmentMeasures_Mod_I";
+    const CONCEALMENT_ID: u64 = 4_265_791_408;
+    const SIERRA_MIKE: &str = "PCEF005_SM_SignalFlag";
+    const SIERRA_MIKE_ID: u64 = 4_290_000_005;
+    const INDIA_YANKEE: &str = "PCEF008_IY_SignalFlag";
+    const INDIA_YANKEE_ID: u64 = 4_290_000_008;
+    const CAMOUFLAGE_ID: u64 = 4_270_000_001;
+    const ENSIGN_ID: u64 = 4_270_000_002;
+    const UNKNOWN_ID: u64 = 4_260_000_099;
+
+    struct Catalogue(Vec<Rc<Param>>);
+
+    impl GameParamProvider for Catalogue {
+        fn game_param_by_id(&self, id: GameParamId) -> Option<Rc<Param>> {
+            self.0.iter().find(|param| param.id() == id).cloned()
+        }
+
+        fn game_param_by_index(&self, index: &str) -> Option<Rc<Param>> {
+            self.0.iter().find(|param| param.index() == index).cloned()
+        }
+
+        fn game_param_by_name(&self, name: &str) -> Option<Rc<Param>> {
+            self.0.iter().find(|param| param.name() == name).cloned()
+        }
+
+        fn params(&self) -> &[Rc<Param>] {
+            &self.0
+        }
+    }
+
+    struct Words(Vec<(&'static str, &'static str)>);
+
+    impl ResourceLoader for Words {
+        fn localized_name_from_param(&self, _param: &Param) -> Option<String> {
+            None
+        }
+
+        fn localized_name_from_id(&self, id: &TranslationKey) -> Option<String> {
+            self.0
+                .iter()
+                .find(|(key, _)| *key == id.as_str())
+                .map(|(_, text)| (*text).to_owned())
+        }
+
+        fn game_param_by_id(&self, _id: GameParamId) -> Option<Rc<Param>> {
+            None
+        }
+
+        fn entity_specs(&self) -> &[EntitySpec] {
+            &[]
+        }
+    }
+
+    fn current_version() -> Version {
+        Version::try_from_client_exe("15,11,0,13699633").unwrap()
+    }
+
+    fn modifier(name: &str, value: f32) -> CrewSkillModifier {
+        CrewSkillModifier::builder()
+            .name(name.to_owned())
+            .aircraft_carrier(value)
+            .auxiliary(value)
+            .battleship(value)
+            .cruiser(value)
+            .destroyer(value)
+            .submarine(value)
+            .excluded_consumables(Vec::new())
+            .build()
+    }
+
+    fn param(id: u64, name: &str, species: Species, data: ParamData) -> Rc<Param> {
+        Rc::new(
+            Param::builder()
+                .id(GameParamId::from(id))
+                .index(name.to_owned())
+                .name(name.to_owned())
+                .species(Recognized::Known(species))
+                .nation(String::new())
+                .data(data)
+                .build(),
+        )
+    }
+
+    fn upgrade(id: u64, name: &str, modifiers: Vec<CrewSkillModifier>) -> Rc<Param> {
+        let modernization = Modernization::new(
+            modifiers,
+            Some(0),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        param(
+            id,
+            name,
+            Species::Upgrade,
+            ParamData::Modernization(modernization),
+        )
+    }
+
+    fn exterior(
+        id: u64,
+        name: &str,
+        species: Species,
+        modifiers: Vec<CrewSkillModifier>,
+    ) -> Rc<Param> {
+        let exterior = Exterior::builder().modifiers(modifiers).build();
+        param(id, name, species, ParamData::Exterior(exterior))
+    }
+
+    fn concealment() -> Rc<Param> {
+        upgrade(
+            CONCEALMENT_ID,
+            CONCEALMENT,
+            vec![modifier("visibilityDistCoeff", 0.9)],
+        )
+    }
+
+    fn sierra_mike() -> Rc<Param> {
+        exterior(
+            SIERRA_MIKE_ID,
+            SIERRA_MIKE,
+            Species::Flags,
+            vec![modifier("speedCoef", 1.05)],
+        )
+    }
+
+    fn names(params: &[Rc<Param>]) -> Vec<&str> {
+        params.iter().map(|param| param.name()).collect()
+    }
+
+    fn item(key: &str) -> LoadoutItem {
+        LoadoutItem {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            effects: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_empty_slot_stays_empty_and_an_upgrade_the_game_does_not_know_keeps_its_slot() {
+        let catalogue = Catalogue(vec![concealment(), sierra_mike()]);
+        let upgrades = [
+            None,
+            Some(UNKNOWN_ID),
+            Some(CONCEALMENT_ID),
+            Some(SIERRA_MIKE_ID),
+        ];
+        let (slots, fitted) = slots_of(&upgrades, &catalogue);
+        assert_eq!(
+            slots,
+            [
+                Slot::Empty,
+                Slot::Unknown(UNKNOWN_ID),
+                Slot::Fitted(0),
+                Slot::Unknown(SIERRA_MIKE_ID),
+            ]
+        );
+        assert_eq!(names(&fitted), [CONCEALMENT]);
+        let shown: Vec<Option<LoadoutItem>> = slots
+            .iter()
+            .map(|slot| slot_item(*slot, &[item(CONCEALMENT)]))
+            .collect();
+        let unknown = LoadoutItem {
+            key: UNKNOWN_ID.to_string(),
+            name: "Unknown upgrade".to_owned(),
+            effects: Vec::new(),
+            lines: Vec::new(),
+        };
+        assert_eq!(
+            shown,
+            [
+                None,
+                Some(unknown),
+                Some(item(CONCEALMENT)),
+                Some(unknown_upgrade(SIERRA_MIKE_ID)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_signals_are_the_flown_exteriors_whose_species_is_flags_in_the_order_flown() {
+        let catalogue = Catalogue(vec![
+            exterior(
+                CAMOUFLAGE_ID,
+                "PCEM221_Ind250_10lvl",
+                Species::Camouflage,
+                Vec::new(),
+            ),
+            exterior(
+                ENSIGN_ID,
+                "PCEE046_Pirate_Day_flag",
+                Species::Ensign,
+                Vec::new(),
+            ),
+            exterior(
+                INDIA_YANKEE_ID,
+                INDIA_YANKEE,
+                Species::Flags,
+                vec![modifier("burnTime", 0.8)],
+            ),
+            sierra_mike(),
+            concealment(),
+        ]);
+        let flown = [
+            CAMOUFLAGE_ID,
+            SIERRA_MIKE_ID,
+            ENSIGN_ID,
+            UNKNOWN_ID,
+            CONCEALMENT_ID,
+            INDIA_YANKEE_ID,
+        ];
+        assert_eq!(
+            names(&signal_flags(&flown, &catalogue)),
+            [SIERRA_MIKE, INDIA_YANKEE]
+        );
+    }
+
+    #[test]
+    fn an_unclassifiable_modifier_is_dropped_instead_of_failing_the_build() {
+        let version = current_version();
+        let sierra_bravo = vec![
+            modifier("auxTorpBoosterReloadCoeff", 0.9),
+            modifier("speedCoef", 1.05),
+        ];
+        assert!(ModifierBundle::from_modifiers(&sierra_bravo, Species::Cruiser, version).is_err());
+        let kept = classifiable(&sierra_bravo, Species::Cruiser, version);
+        assert_eq!(kept, vec![modifier("speedCoef", 1.05)]);
+        assert!(ModifierBundle::from_modifiers(&kept, Species::Cruiser, version).is_ok());
+        let equipped = [
+            concealment(),
+            exterior(SIERRA_MIKE_ID, SIERRA_MIKE, Species::Flags, sierra_bravo),
+        ];
+        assert_eq!(
+            modernizations_of(&equipped, Species::Cruiser, version),
+            vec![
+                (
+                    CONCEALMENT.to_owned(),
+                    vec![modifier("visibilityDistCoeff", 0.9)]
+                ),
+                (SIERRA_MIKE.to_owned(), vec![modifier("speedCoef", 1.05)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn effect_lines_without_a_number_are_dropped_and_their_spaces_are_plain() {
+        assert_eq!(
+            effect_lines(
+                "+10% Evasive Maneuvers consumable action time\nHP per second\n-10\u{a0}% Ship detectability range\n"
+            ),
+            [
+                "+10% Evasive Maneuvers consumable action time",
+                "-10 % Ship detectability range",
+            ]
+        );
+    }
+
+    #[test]
+    fn names_come_from_the_game_text_and_fall_back_to_the_param_name_without_it() {
+        let version = current_version();
+        let words = Words(vec![
+            (
+                "IDS_TITLE_PCM027_CONCEALMENTMEASURES_MOD_I",
+                "Concealment System Modification\u{a0}1",
+            ),
+            ("IDS_PCEF005_SM_SIGNALFLAG", "Sierra Mike"),
+        ]);
+        let named = |param: &Param, kind, text| {
+            item_of(param, kind, Vec::new(), Species::Cruiser, text, version)
+        };
+        assert_eq!(
+            named(&concealment(), ItemKind::Upgrade, Some(&words)).name,
+            "Concealment System Modification 1"
+        );
+        assert_eq!(
+            named(&sierra_mike(), ItemKind::Signal, Some(&words)).name,
+            "Sierra Mike"
+        );
+        assert_eq!(
+            named(&sierra_mike(), ItemKind::Signal, None),
+            item(SIERRA_MIKE)
+        );
+        assert_eq!(
+            named(&concealment(), ItemKind::Upgrade, None),
+            item(CONCEALMENT)
+        );
+    }
+
+    #[test]
+    fn icons_are_read_once_for_each_upgrade_and_signal_shown() {
+        let reads = AtomicUsize::new(0);
+        let carrying =
+            |upgrades: Vec<Option<LoadoutItem>>, signals: Vec<LoadoutItem>| ShipLoadout {
+                skills: Vec::new(),
+                upgrades,
+                signals,
+            };
+        let players = BTreeMap::from([
+            (
+                "Rook".to_owned(),
+                carrying(vec![Some(item(CONCEALMENT)), None], vec![item(SIERRA_MIKE)]),
+            ),
+            (
+                "Knight".to_owned(),
+                carrying(
+                    vec![Some(item(CONCEALMENT)), Some(unknown_upgrade(UNKNOWN_ID))],
+                    vec![item(SIERRA_MIKE), item(INDIA_YANKEE)],
+                ),
+            ),
+        ]);
+        let icons = icons_of(&players, |asset| {
+            reads.fetch_add(1, atomic::Ordering::SeqCst);
+            match asset {
+                GuiAsset::Modernization(name) if name.starts_with("PCM") => {
+                    Some(format!("upgrade {name}").into_bytes())
+                }
+                GuiAsset::SignalFlag(name) => Some(format!("signal {name}").into_bytes()),
+                _ => None,
+            }
+        });
+        let png = |text: &str| format!("{PNG_DATA_URL}{}", STANDARD.encode(text));
+        assert_eq!(
+            icons,
+            BTreeMap::from([
+                (
+                    CONCEALMENT.to_owned(),
+                    png("upgrade PCM027_ConcealmentMeasures_Mod_I")
+                ),
+                (SIERRA_MIKE.to_owned(), png("signal PCEF005_SM_SignalFlag")),
+                (INDIA_YANKEE.to_owned(), png("signal PCEF008_IY_SignalFlag")),
+            ])
+        );
+        assert_eq!(reads.load(atomic::Ordering::SeqCst), 4);
+    }
+
     #[tokio::test]
     async fn impacts_worked_out_for_a_battle_are_served_again_without_working_them_out() {
         let computes = AtomicUsize::new(0);
@@ -1374,6 +2174,7 @@ mod tests {
             Ok(CaptainImpacts {
                 battle_id: BATTLE_ID.to_owned(),
                 players: BTreeMap::new(),
+                icons: BTreeMap::new(),
             })
         );
     }

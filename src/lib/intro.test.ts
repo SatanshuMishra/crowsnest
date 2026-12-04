@@ -35,6 +35,7 @@ const EVERY_RELEASE = [
   "Division letters",
   "Captain builds",
   "Skill cards",
+  "Upgrades and signals",
   "step 1",
   "step 2",
   "step 3",
@@ -70,7 +71,11 @@ describe("onboardingPages", () => {
   });
 
   it("shows someone who saw release 5 the skill cards page alone", () => {
-    expect(titles(onboardingPages("release", 5))).toEqual(["Skill cards"]);
+    expect(titles(onboardingPages("release", 5, RELEASES.slice(0, 6)))).toEqual(["Skill cards"]);
+  });
+
+  it("shows someone who saw release 6 the upgrades and signals page alone", () => {
+    expect(titles(onboardingPages("release", 6))).toEqual(["Upgrades and signals"]);
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {
@@ -91,6 +96,7 @@ describe("onboardingPages", () => {
       "Division letters",
       "Captain builds",
       "Skill cards",
+      "Upgrades and signals",
       "Division marks",
       "step 1",
       "step 2",

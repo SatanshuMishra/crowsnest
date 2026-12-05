@@ -3,7 +3,7 @@ import { backend } from "./backend";
 import type { SetupAudience } from "./intro";
 import type { AppInfo, Settings, Snapshot } from "./types";
 
-export type View = "monitor" | "settings";
+export type View = "monitor" | "settings" | "chart";
 
 export type SaveSettings = (settings: Settings) => Promise<Settings>;
 

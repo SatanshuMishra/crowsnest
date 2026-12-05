@@ -1,0 +1,270 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { copyPageImage, savePageImage } from "../../lib/chart/image";
+  import { overlays } from "../../lib/chart/overlays.svelte";
+  import { importPayload, readShareCode, shareCode, ShareCodeError } from "../../lib/chart/share";
+  import { chart } from "../../lib/chart/store.svelte";
+  import { toasts } from "../../lib/toast.svelte";
+  import Button from "../ui/Button.svelte";
+  import ChartDialog from "./ChartDialog.svelte";
+  import ChartIcon from "./ChartIcon.svelte";
+
+  type Busy = "copy-image" | "save-image" | "copy-code" | "open-code" | null;
+
+  const id = $props.id();
+  const OPEN_FAILED = "That code could not be opened. Copy it again from the sender.";
+
+  let ink = $state(true);
+  let code = $state<string | null>(null);
+  let codeFailed = $state(false);
+  let pasted = $state("");
+  let importError = $state<string | null>(null);
+  let busy = $state<Busy>(null);
+
+  const open = $derived(overlays.sheet === "share");
+  const plan = $derived(chart.plan);
+  const pageCount = (count: number): string => `${count} ${count === 1 ? "page" : "pages"}`;
+  const reason = (error: unknown): string => (error instanceof Error && error.message ? error.message : String(error));
+
+  $effect(() => {
+    if (!open) return;
+    untrack(() => {
+      ink = true;
+      pasted = "";
+      importError = null;
+      busy = null;
+    });
+  });
+
+  $effect(() => {
+    if (!open || !plan) return;
+    const library = chart.library;
+    const planId = plan.id;
+    const withInk = ink;
+    let stale = false;
+    code = null;
+    codeFailed = false;
+    shareCode(library, planId, { ink: withInk }).then(
+      (made) => {
+        if (!stale) code = made;
+      },
+      () => {
+        if (!stale) codeFailed = true;
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  });
+
+  function close(): void {
+    overlays.sheet = null;
+  }
+
+  async function run(kind: Exclude<Busy, null>, work: () => Promise<void>): Promise<void> {
+    if (busy) return;
+    busy = kind;
+    try {
+      await work();
+    } finally {
+      busy = null;
+    }
+  }
+
+  function failed(error: unknown, retry: () => void): void {
+    toasts.show({ tone: "error", title: "That did not work", body: reason(error), action: { label: "Try again", run: retry } });
+  }
+
+  function copyImage(): void {
+    void run("copy-image", async () => {
+      try {
+        await copyPageImage({ includeInk: ink });
+        toasts.show({ title: "Image copied", body: "Paste it into Discord or any chat." });
+      } catch (error) {
+        failed(error, copyImage);
+      }
+    });
+  }
+
+  function saveImage(): void {
+    void run("save-image", async () => {
+      try {
+        if (await savePageImage({ includeInk: ink })) toasts.show({ title: "Image saved", body: "" });
+      } catch (error) {
+        failed(error, saveImage);
+      }
+    });
+  }
+
+  function copyCode(): void {
+    const text = code;
+    if (!text) return;
+    void run("copy-code", async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        toasts.show({ title: "Code copied", body: "Send it to your team. It holds every page." });
+      } catch (error) {
+        failed(error, copyCode);
+      }
+    });
+  }
+
+  function openCode(): void {
+    void run("open-code", async () => {
+      importError = null;
+      try {
+        const payload = await readShareCode(pasted);
+        importPayload(payload);
+        close();
+        toasts.show({
+          title: `${payload.plan.name || "Imported plan"} opened`,
+          body: `${pageCount(payload.pages.length)}, added to the top of the group.`,
+        });
+      } catch (error) {
+        importError = error instanceof ShareCodeError ? error.message : OPEN_FAILED;
+      }
+    });
+  }
+</script>
+
+{#if open}
+  <ChartDialog title={plan ? `Share ${plan.name}` : "Open a plan"} width="34rem" onclose={close}>
+    <div class="body">
+      {#if plan}
+        <section aria-labelledby="{id}-image">
+          <h3 id="{id}-image">This page as an image</h3>
+          <p class="muted">A 1600 pixel picture of the map with the plan, for Discord or a clan chat.</p>
+          <div class="actions">
+            <Button size="sm" busy={busy === "copy-image"} onclick={copyImage}>
+              <ChartIcon name="image" size={16} />Copy image
+            </Button>
+            <Button size="sm" busy={busy === "save-image"} onclick={saveImage}>
+              <ChartIcon name="download" size={16} />Save PNG
+            </Button>
+            <label class="check"><input type="checkbox" bind:checked={ink} /> Include ink</label>
+          </div>
+        </section>
+        <section aria-labelledby="{id}-code">
+          <h3 id="{id}-code">The whole plan as a code</h3>
+          <p class="muted">Anyone with Crowsnest can paste this code to get every page of the plan.</p>
+          <textarea
+            class="code"
+            readonly
+            rows="3"
+            aria-label="Plan code"
+            value={code ?? (codeFailed ? "The code could not be made." : "Making the code…")}
+          ></textarea>
+          <div class="actions">
+            <Button size="sm" busy={busy === "copy-code"} disabled={!code} onclick={copyCode}>
+              <ChartIcon name="copy" size={16} />Copy code
+            </Button>
+            {#if code}
+              <span class="muted num">{code.length.toLocaleString()} characters</span>
+            {/if}
+          </div>
+        </section>
+      {/if}
+      <section aria-labelledby="{id}-open">
+        <h3 id="{id}-open">Open a plan from a code</h3>
+        <textarea
+          class="code"
+          rows="2"
+          bind:value={pasted}
+          placeholder="Paste a code that starts with CRN1."
+          aria-label="Plan code to open"
+          aria-invalid={importError !== null}
+          aria-describedby={importError ? `${id}-error` : undefined}
+        ></textarea>
+        {#if importError}
+          <p class="inline-error" id="{id}-error" role="alert">
+            <ChartIcon name="attention" size={14} />{importError}
+          </p>
+        {/if}
+        <div class="actions">
+          <Button variant="primary" size="sm" busy={busy === "open-code"} onclick={openCode}>
+            Open plan
+          </Button>
+        </div>
+      </section>
+    </div>
+  </ChartDialog>
+{/if}
+
+<style>
+  .body {
+    overflow-y: auto;
+  }
+
+  section {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-4) var(--space-5);
+    border-bottom: 1px solid var(--border);
+  }
+
+  section:last-child {
+    border-bottom: 0;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: var(--fs-md);
+    font-weight: var(--weight-strong);
+  }
+
+  p {
+    margin: 0;
+    font-size: var(--fs-sm);
+  }
+
+  .muted {
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--target-min);
+    margin-left: auto;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+
+  .check input {
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .code {
+    width: 100%;
+    padding: var(--space-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    resize: none;
+    word-break: break-all;
+  }
+
+  .code[aria-invalid="true"] {
+    border-color: var(--danger);
+  }
+
+  .inline-error {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--danger);
+  }
+</style>

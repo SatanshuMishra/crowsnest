@@ -82,11 +82,13 @@ export interface RadialItem {
   label: string;
   icon?: ChartIconName;
   glyph?: ShipGlyph;
+  bearing?: number;
   swatch?: string;
   key?: string;
   checked?: boolean;
   disabled?: boolean;
   danger?: boolean;
+  keep?: boolean;
   run?: () => void;
   children?: RadialItem[];
 }

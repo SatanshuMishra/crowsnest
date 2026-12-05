@@ -21,22 +21,53 @@ import type {
 const SAME_SPOT_KM = 1e-6;
 const ATTACH_REACH_KM = 0.05;
 
-export function translated(element: PlanElement, dx: number, dy: number): PlanElement {
-  const add = (point: Point): Point => [point[0] + dx, point[1] + dy];
+export type MirrorFlip = "topBottom" | "leftRight";
+
+export function normalHeading(degrees: number): number {
+  return ((degrees % 360) + 360) % 360;
+}
+
+function mapPoints(element: PlanElement, move: (point: Point) => Point): PlanElement {
   switch (element.kind) {
-    case "ship":
-      return { ...element, x: element.x + dx, y: element.y + dy };
+    case "ship": {
+      const [x, y] = move([element.x, element.y]);
+      return { ...element, x, y };
+    }
     case "text":
     case "marker":
-      return { ...element, at: add(element.at) };
+      return { ...element, at: move(element.at) };
     case "arrow":
-      return { ...element, a: add(element.a), b: add(element.b), control: element.control ? add(element.control) : null };
+      return { ...element, a: move(element.a), b: move(element.b), control: element.control ? move(element.control) : null };
     case "route":
     case "area":
-      return { ...element, points: element.points.map(add) };
+      return { ...element, points: element.points.map(move) };
     case "circle":
-      return { ...element, c: add(element.c) };
+      return { ...element, c: move(element.c) };
   }
+}
+
+export function rotatedAbout(element: PlanElement, centre: Point, degrees: number): PlanElement {
+  const angle = (degrees * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const turn = ([x, y]: Point): Point => {
+    const dx = x - centre[0];
+    const dy = y - centre[1];
+    return [centre[0] + dx * cos - dy * sin, centre[1] + dx * sin + dy * cos];
+  };
+  const moved = mapPoints(element, turn);
+  return moved.kind === "ship" ? { ...moved, heading: normalHeading(moved.heading + degrees) } : moved;
+}
+
+export function mirrored(element: PlanElement, flip: MirrorFlip, span: number): PlanElement {
+  const across = ([x, y]: Point): Point => (flip === "topBottom" ? [x, span - y] : [span - x, y]);
+  const moved = mapPoints(element, across);
+  if (moved.kind !== "ship") return moved;
+  return { ...moved, heading: normalHeading(flip === "topBottom" ? 180 - moved.heading : -moved.heading) };
+}
+
+export function translated(element: PlanElement, dx: number, dy: number): PlanElement {
+  return mapPoints(element, (point) => [point[0] + dx, point[1] + dy]);
 }
 
 export function anchorsOf(element: PlanElement): Point[] {
@@ -197,6 +228,7 @@ const ELEMENT_FIELDS: { [K in PlanElement["kind"]]: FieldGuards<ElementOf<K>> } 
     y: isFiniteNumber,
     rings: arrayOf(isRangeKindId),
     torpIndex: isOptionalNumber,
+    size: isOptionalNumber,
     build: isShipBuild,
     state: isShipState,
   },

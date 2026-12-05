@@ -1,6 +1,7 @@
 import { clearRulers, startTween } from "./board.svelte";
 import { otherTeam, teamAnchors } from "./catalog.svelte";
-import { centreOf, cloneElements, translated } from "./elements";
+import { centreOf, cloneElements, mirrored, rotatedAbout, translated, type MirrorFlip } from "./elements";
+import { clampShipSize, DEFAULT_HEADING, DEFAULT_SHIP_SIZE } from "./render";
 import { clamp, uid } from "./geometry";
 import {
   chart,
@@ -121,9 +122,7 @@ function styleApplies(element: Drawing, patch: Partial<DrawStyle>): boolean {
   return STYLE_TARGETS[element.kind].some((key) => patch[key] !== undefined);
 }
 
-export function normalHeading(degrees: number): number {
-  return ((degrees % 360) + 360) % 360;
-}
+export { normalHeading } from "./elements";
 
 export function clockMinus(clock: string | null | undefined, seconds: number): string {
   const [minutes = 0, rest = 0] = (clock ?? START_CLOCK).split(":").map(Number);
@@ -141,13 +140,7 @@ export function rosterOf(count: number): ShipClass[] {
   ];
 }
 
-function towardsCentre(point: Point, size: number): { facing: number; heading: number } {
-  const facing = Math.atan2(size / 2 - point[1], size / 2 - point[0]);
-  const degrees = ((facing * 180) / Math.PI + 90 + 360) % 360;
-  return { facing, heading: (Math.round(degrees / 15) * 15) % 360 };
-}
-
-export function newShip(side: Side, cls: ShipClass, point: Point, heading: number): ShipElement {
+export function newShip(side: Side, cls: ShipClass, point: Point, size = DEFAULT_SHIP_SIZE): ShipElement {
   return {
     id: uid("s"),
     kind: "ship",
@@ -155,31 +148,26 @@ export function newShip(side: Side, cls: ShipClass, point: Point, heading: numbe
     cls,
     shipId: null,
     label: "",
-    heading,
+    heading: DEFAULT_HEADING,
     x: point[0],
     y: point[1],
     rings: [],
+    size,
     build: "concealed",
     state: "active",
   };
 }
 
-export function fleetAround(side: Side, centre: Point, size: number): ShipElement[] {
+export function fleetAround(side: Side, centre: Point, span: number, size = DEFAULT_SHIP_SIZE): ShipElement[] {
   const roster = rosterOf(FLEET_SIZE);
-  const { facing, heading } = towardsCentre(centre, size);
-  const ux = Math.cos(facing);
-  const uy = Math.sin(facing);
   const spacing = roster.length > 7 ? 1 : 1.3;
   return roster.map((cls, index) => {
     const row = cls === "dd" ? 1.2 : cls === "bb" ? -1.1 : 0;
     const peers = roster.filter((other) => other === cls).length;
     const rank = roster.slice(0, index).filter((other) => other === cls).length;
     const across = (rank - (peers - 1) / 2) * spacing;
-    const point: Point = [
-      clamp(centre[0] + ux * row * 1.3 - uy * across * 1.3, 0, size),
-      clamp(centre[1] + uy * row * 1.3 + ux * across * 1.3, 0, size),
-    ];
-    return newShip(side, cls, point, heading);
+    const point: Point = [clamp(centre[0] + row * 1.3, 0, span), clamp(centre[1] + across * 1.3, 0, span)];
+    return newShip(side, cls, point, size);
   });
 }
 
@@ -205,7 +193,7 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
   }
 
   function armShip(side: Side, cls: ShipClass, shipId: string | null = null, oneShot = true): void {
-    store.setUi({ tool: "ship", draft: { side, cls, shipId, oneShot } });
+    store.setUi({ tool: "ship", draft: { ...store.ui.draft, side, cls, shipId, oneShot } });
   }
 
   function deleteSelection(): boolean {
@@ -258,13 +246,53 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
   }
 
   function rotateSelection(delta: number): boolean {
-    const ships = store.selected.filter((element) => element.kind === "ship");
-    if (!ships.length) return false;
-    updateShips(
-      ships.map((ship) => ship.id),
-      (ship) => ({ ...ship, heading: normalHeading(ship.heading + delta) }),
+    const list = store.selected;
+    const centre = centreOf(list);
+    if (!centre || !list.some((element) => element.kind === "ship")) return false;
+    store.updateElements(
+      list.map((element) => element.id),
+      (element) => rotatedAbout(element, centre, delta),
     );
     return true;
+  }
+
+  function mirrorSelection(flip: MirrorFlip): boolean {
+    const list = store.selected;
+    const span = store.currentMap?.imageKm;
+    if (!list.length || !span) return false;
+    store.addElements(
+      cloneElements(list).map((element) => mirrored(element, flip, span)),
+      { select: true },
+    );
+    effects.toast({
+      title: "Mirrored copy added",
+      body: flip === "topBottom" ? "It sits on the other half of the map, top to bottom." : "It sits on the other half of the map, left to right.",
+      action: undoAction,
+    });
+    return true;
+  }
+
+  function sizeAllShips(size: number): void {
+    const current = store.plan;
+    const next = clampShipSize(size);
+    setDraft({ size: next });
+    if (!current) return;
+    store.change((library) => {
+      const pages = Object.fromEntries(
+        current.pageIds.flatMap((pageId) => {
+          const page = library.pages[pageId];
+          if (!page) return [];
+          const elements = page.elements.map((element) => (element.kind === "ship" ? { ...element, size: next } : element));
+          return [[pageId, { ...page, elements }]];
+        }),
+      );
+      return { ...library, pages: { ...library.pages, ...pages } };
+    });
+    effects.toast({
+      title: `Every ship is now size ${next}`,
+      body: "On every page of this plan. New ships start at this size too.",
+      action: undoAction,
+    });
   }
 
   function patchShips(ids: readonly string[], patch: ShipPatch): void {
@@ -328,7 +356,7 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
     const fallback: Point = side === "ally" ? [size * 0.25, size * 0.25] : [size * 0.75, size * 0.75];
     const mirrored: Point | null = opposite ? [size - opposite[0], size - opposite[1]] : null;
     const centre = centres[team] ?? mirrored ?? fallback;
-    store.addElements(fleetAround(side, centre, size), { select: true });
+    store.addElements(fleetAround(side, centre, size, store.ui.draft.size), { select: true });
   }
 
   function newPage(kind: NewPageKind = "next"): void {
@@ -635,6 +663,8 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
     selectAll,
     nudge,
     rotateSelection,
+    mirrorSelection,
+    sizeAllShips,
     patchShips,
     toggleRing,
     assignShip,
@@ -676,6 +706,8 @@ export const {
   selectAll,
   nudge,
   rotateSelection,
+  mirrorSelection,
+  sizeAllShips,
   patchShips,
   toggleRing,
   assignShip,

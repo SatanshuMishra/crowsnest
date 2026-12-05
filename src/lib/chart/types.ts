@@ -90,6 +90,7 @@ export interface ShipElement {
   y: number;
   rings: RangeKindId[];
   torpIndex?: number;
+  size?: number;
   build: ShipBuild;
   state: ShipState;
 }

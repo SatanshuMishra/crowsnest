@@ -275,6 +275,19 @@ describe("handles", () => {
     expect(shipOf(store, "s1")?.heading).toBe(45);
   });
 
+  it("turns a selected group around its centre in 5 degree steps, as one undo step", async () => {
+    const { store, tools } = await bench();
+    store.addElements([shipAt("s9", 14, 10, { heading: 90 })], { select: false });
+    store.setUi({ selection: ["s1", "s9"] });
+    const turn: HandleRef = { id: "s1", type: "turn", index: 0 };
+    drag(tools, at(12, 6, onHandle(turn)), at(16, 10.1, onHandle(turn)));
+    expect([shipOf(store, "s1")?.x, shipOf(store, "s1")?.y]).toEqual([expect.closeTo(12, 6), expect.closeTo(8, 6)]);
+    expect([shipOf(store, "s9")?.x, shipOf(store, "s9")?.y]).toEqual([expect.closeTo(12, 6), expect.closeTo(12, 6)]);
+    expect(shipOf(store, "s9")?.heading).toBe(180);
+    store.undo();
+    expect(shipOf(store, "s1")).toMatchObject({ x: 10, y: 10 });
+  });
+
   it("detaches a route from its ship when its first point is dragged away", async () => {
     const { store, tools } = await bench();
     const start: HandleRef = { id: "r1", type: "point", index: 0 };
@@ -444,21 +457,29 @@ describe("ruler", () => {
 });
 
 describe("placing", () => {
-  it("faces a placed ship toward the map centre and gives allied destroyers their detection ring", async () => {
+  it("faces a placed ship right at the default size and leaves a destroyer without its detection ring", async () => {
     const { store, tools, use } = await bench();
     use("ship");
-    click(tools, at(5, 20));
-    expect(added(store, "ship")).toMatchObject([{ side: "ally", cls: "dd", x: 5, y: 20, heading: 90, rings: ["detect"] }]);
+    click(tools, at(35, 20));
+    expect(added(store, "ship")).toMatchObject([{ side: "ally", cls: "dd", x: 35, y: 20, heading: 90, rings: [], size: 5 }]);
     expect(store.ui.tool).toBe("ship");
+  });
+
+  it("places a ship at the size chosen for new ships", async () => {
+    const { store, tools, use } = await bench();
+    use("ship");
+    store.setUi({ draft: { ...store.ui.draft, size: 8 } });
+    click(tools, at(20, 20));
+    expect(added(store, "ship")).toMatchObject([{ size: 8 }]);
   });
 
   it("selects a one-shot ship and returns to the select tool", async () => {
     const { store, tools, use } = await bench();
     use("ship");
-    store.setUi({ draft: { side: "enemy", cls: "bb", shipId: null, oneShot: true } });
+    store.setUi({ draft: { side: "enemy", cls: "bb", shipId: null, oneShot: true, size: 5 } });
     click(tools, at(35, 20));
     const [ship] = added(store, "ship");
-    expect(ship).toMatchObject({ side: "enemy", cls: "bb", heading: 270, rings: [] });
+    expect(ship).toMatchObject({ side: "enemy", cls: "bb", heading: 90, rings: [] });
     expect(store.ui.selection).toEqual([ship?.id]);
     expect(store.ui.tool).toBe("select");
     expect(store.ui.draft.oneShot).toBe(false);

@@ -174,9 +174,6 @@ export function startRouteFrom(shipId: string): void {
   boardTools.startRouteFrom(shipId);
 }
 
-export function startRulerAt(point: Point, knots: number | null = null): void {
-  boardTools.startRulerAt(point, knots);
-}
 
 export function clearRulers(): void {
   boardTools.clearRulers();

@@ -1,7 +1,7 @@
 <svelte:options namespace="svg" />
 
 <script lang="ts">
-  import { colorVar, ONION_SHIP_PX, type OnionGhost } from "../../../lib/chart/render";
+  import { colorVar, onionShipPx, shipSizeOf, type OnionGhost } from "../../../lib/chart/render";
   import HullMark from "../HullMark.svelte";
   import Pinned from "./Pinned.svelte";
 
@@ -31,7 +31,7 @@
       />
     {/if}
     <Pinned at={[ship.x, ship.y]} {k} rotate={ship.heading}>
-      <HullMark cls={ship.cls} side={ship.side} size={ONION_SHIP_PX} state="active" />
+      <HullMark cls={ship.cls} side={ship.side} size={onionShipPx(shipSizeOf(ship))} state="active" />
     </Pinned>
   {/each}
 </g>

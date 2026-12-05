@@ -107,7 +107,6 @@ async function bench(elements: PlanElement[] = []) {
   const board = {
     fit: vi.fn<MenuBoard["fit"]>(),
     startRouteFrom: vi.fn<MenuBoard["startRouteFrom"]>(),
-    startRulerAt: vi.fn<MenuBoard["startRulerAt"]>(),
   };
   const menus = createMenus({ store, actions, board, overlays });
   return { store, board, menus };
@@ -173,12 +172,12 @@ describe("the board menu", () => {
     expect(store.selected).toEqual([expect.objectContaining({ kind: "marker", at: [12, 14], icon: "smoke", color: "violet" })]);
   });
 
-  it("starts a ruler at the click and fits the map through the board", async () => {
-    const { board, menus } = await bench();
+  it("arms the ruler so the next click picks its start, and fits the map through the board", async () => {
+    const { store, board, menus } = await bench();
     const items = menus.menuFor(at(null)).items;
     item(items, "Ruler").run?.();
     item(items, "View", "Fit map").run?.();
-    expect(board.startRulerAt).toHaveBeenCalledWith([12, 14]);
+    expect(store.ui.tool).toBe("ruler");
     expect(board.fit).toHaveBeenCalledOnce();
   });
 

@@ -1,5 +1,5 @@
 import { chartActions, type ChartActions } from "./actions";
-import { fit, startRouteFrom, startRulerAt } from "./board.svelte";
+import { fit, startRouteFrom } from "./board.svelte";
 import { RANGE_KINDS, roman, type ChartCatalogStore, type RangeKind } from "./catalog.svelte";
 import { uid } from "./geometry";
 import { CLASSES } from "./hulls";
@@ -42,7 +42,6 @@ export interface ChartMenu {
 export interface MenuBoard {
   fit: (animate?: boolean) => void;
   startRouteFrom: (shipId: string) => void;
-  startRulerAt: (point: Point, knots?: number | null) => void;
 }
 
 export interface MenuOverlays {
@@ -311,7 +310,7 @@ export function createMenus({ store, actions, board, overlays: bus }: MenuDeps) 
           return viewRing();
         },
       },
-      { label: "Ruler", icon: "ruler", run: () => board.startRulerAt(context.world) },
+      tool("Ruler", "ruler", "ruler"),
       hasClipboard
         ? { label: "Paste here", icon: "copy", run: () => actions.paste(context.world) }
         : { label: "Select all", icon: "select", run: () => actions.selectAll() },
@@ -613,7 +612,7 @@ export type ChartMenus = ReturnType<typeof createMenus>;
 export const chartMenus: ChartMenus = createMenus({
   store: chart,
   actions: chartActions,
-  board: { fit, startRouteFrom, startRulerAt },
+  board: { fit, startRouteFrom },
   overlays,
 });
 

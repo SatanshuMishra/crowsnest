@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { indexCatalog } from "./catalog.svelte";
 import {
   BOARD_INSETS,
-  DEFAULT_LABEL_SPOT,
   fitScale,
+  labelSpotBelow,
+  shipPx,
+  shipSizeOf,
   fittedView,
   handleKey,
   handlesOf,
@@ -100,18 +102,34 @@ describe("rulerReadout", () => {
   });
 });
 
+const BELOW = labelSpotBelow(12);
+
+describe("ship size", () => {
+  it("draws the default ship one step larger than before and keeps sizes on the scale", () => {
+    expect(shipPx(shipSizeOf({}))).toBe(24);
+    expect(shipPx(4)).toBe(20);
+    expect(shipSizeOf({ size: 0 })).toBe(1);
+    expect(shipSizeOf({ size: 14 })).toBe(10);
+  });
+});
+
 describe("placeShipLabels", () => {
   it("puts a label under its ship when there is room and skips ships without a caption", () => {
     const spots = placeShipLabels({ ships: [shipAt("s1", 10, 10, { label: "Lead" }), shipAt("s2", 30, 30)], k: 10, captionOf: named });
-    expect(spots.get("s1")).toEqual(DEFAULT_LABEL_SPOT);
+    expect(spots.get("s1")).toEqual(BELOW);
     expect(spots.has("s2")).toBe(false);
   });
 
   it("lifts a label above its ship when another ship sits just below", () => {
     const ships = [shipAt("s1", 10, 10, { label: "Lead" }), shipAt("s2", 10, 12, { label: "Wing" })];
     const spots = placeShipLabels({ ships, k: 10, captionOf: named });
-    expect(spots.get("s1")).toMatchObject({ x: 0, y: -16 });
-    expect(spots.get("s2")).toEqual(DEFAULT_LABEL_SPOT);
+    expect(spots.get("s1")).toMatchObject({ x: 0, y: -18 });
+    expect(spots.get("s2")).toEqual(BELOW);
+  });
+
+  it("keeps a larger ship's label clear of its hull", () => {
+    const spots = placeShipLabels({ ships: [shipAt("s1", 10, 10, { label: "Lead", size: 10 })], k: 10, captionOf: named });
+    expect(spots.get("s1")).toEqual(labelSpotBelow(22));
   });
 
   it("keeps clear of text notes", () => {
@@ -121,7 +139,7 @@ describe("placeShipLabels", () => {
       captionOf: named,
       obstacles: [note([9, 11.8], "Push")],
     });
-    expect(spots.get("s1")).toMatchObject({ x: 0, y: -16 });
+    expect(spots.get("s1")).toMatchObject({ x: 0, y: -18 });
   });
 
   it("drops a label with nowhere to go unless its ship is selected", () => {
@@ -129,9 +147,7 @@ describe("placeShipLabels", () => {
     const obstacles = [note([15, 31.8], wall), note([15, 28.1], wall), note([15, 30], wall)];
     const ships = [shipAt("s1", 30, 30, { label: "Shimakaze" })];
     expect(placeShipLabels({ ships, k: 10, captionOf: named, obstacles }).get("s1")).toBeNull();
-    expect(placeShipLabels({ ships, k: 10, captionOf: named, obstacles, selected: new Set(["s1"]) }).get("s1")).toEqual(
-      DEFAULT_LABEL_SPOT,
-    );
+    expect(placeShipLabels({ ships, k: 10, captionOf: named, obstacles, selected: new Set(["s1"]) }).get("s1")).toEqual(BELOW);
   });
 });
 

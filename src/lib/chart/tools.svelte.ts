@@ -1,12 +1,12 @@
 import type { BoardView } from "./board.svelte";
 import { shipById, speedOf } from "./catalog.svelte";
-import { cloneElements, translated } from "./elements";
+import { centreOf, cloneElements, rotatedAbout, translated } from "./elements";
 import { bearing, controlFromMidpoint, distance, lerpPoint, simplify, snapToAngle, uid } from "./geometry";
 import {
   clampToSquare,
   elementTouches,
+  DEFAULT_HEADING,
   ERASER_PX,
-  headingToward,
   isShip,
   LASER_HOLD_MS,
   laserFade,
@@ -83,6 +83,7 @@ export interface ShipGhost {
   cls: ShipClass;
   side: Side;
   heading: number;
+  size: number;
   name: string | null;
 }
 
@@ -173,6 +174,15 @@ interface HandleGesture extends Drag {
   heading: number | null;
 }
 
+interface TurnGesture extends Drag {
+  kind: "turn";
+  centre: Point;
+  from: number;
+  originals: ReadonlyMap<string, PlanElement>;
+  begun: boolean;
+  turned: number;
+}
+
 interface MarqueeGesture extends Drag {
   kind: "marquee";
   start: Point;
@@ -190,6 +200,7 @@ type Gesture =
   | { kind: "pan"; last: Point }
   | MoveGesture
   | HandleGesture
+  | TurnGesture
   | MarqueeGesture
   | SegmentGesture
   | { kind: "laser" }
@@ -290,6 +301,7 @@ export class BoardTools {
     if (gesture?.kind === "handle" && gesture.heading !== null) {
       return `Heading ${pad3(gesture.heading)}°. Hold Shift for 15° steps.`;
     }
+    if (gesture?.kind === "turn" && gesture.begun) return turnHint(gesture.turned);
     const pending = this.#livePending();
     if (pending?.kind === "curve-bend") return "Move to bend the arrow, then click.";
     if (pending) return "Click the second point. Esc cancels.";
@@ -344,7 +356,8 @@ export class BoardTools {
       at: point,
       cls: draft.cls,
       side: draft.side,
-      heading: this.#headingAt(point),
+      heading: DEFAULT_HEADING,
+      size: draft.size,
       name: shipById(this.#store.catalog.index, draft.shipId)?.name ?? null,
     };
   }
@@ -378,6 +391,9 @@ export class BoardTools {
       case "handle":
         this.#moveHandle(gesture, input);
         return;
+      case "turn":
+        this.#turnSelection(gesture, input);
+        return;
       case "marquee":
         this.#dragged(gesture, input);
         return;
@@ -407,6 +423,7 @@ export class BoardTools {
     switch (gesture.kind) {
       case "move":
       case "handle":
+      case "turn":
         if (gesture.begun) this.#store.end();
         this.#snap = null;
         return;
@@ -489,7 +506,9 @@ export class BoardTools {
   cancelGesture(): boolean {
     const busy = this.busy;
     const gesture = this.#gesture;
-    if (gesture?.kind === "move" || gesture?.kind === "handle" || gesture?.kind === "erase") this.#store.end();
+    if (gesture?.kind === "move" || gesture?.kind === "handle" || gesture?.kind === "turn" || gesture?.kind === "erase") {
+      this.#store.end();
+    }
     this.#gesture = null;
     this.#path = null;
     this.#pending = null;
@@ -505,13 +524,6 @@ export class BoardTools {
 
   keepLastRuler(): void {
     if (this.#rulers.length > 1) this.#rulers = this.#rulers.slice(-1);
-  }
-
-  startRulerAt(point: Point, knots: number | null = null): void {
-    this.#store.setUi(toolPatch("ruler"));
-    const snapped = this.#snapPoint(point, false);
-    const ship = snapped.target?.ship ?? null;
-    this.#pending = { kind: "ruler", a: snapped.point, knots: knots ?? (ship ? speedOf(this.#store.catalog.index, ship) : null) };
   }
 
   startRouteFrom(shipId: string): void {
@@ -595,11 +607,6 @@ export class BoardTools {
     return best ? { point: best.target.point, target: best.target } : { point, target: null };
   }
 
-  #headingAt(point: Point): number {
-    const centre = (this.#store.currentMap?.imageKm ?? 0) / 2;
-    return headingToward(point, [centre, centre]);
-  }
-
   #dragged<G extends DragGesture>(gesture: G, input: PointerInput): G {
     if (gesture.moved) return gesture;
     const travel = Math.hypot(input.client[0] - gesture.startClient[0], input.client[1] - gesture.startClient[1]);
@@ -654,6 +661,10 @@ export class BoardTools {
 
   #selectDown(input: PointerInput): void {
     const { handle, id } = input.hit;
+    if (handle?.type === "turn") {
+      this.#beginTurn(input);
+      return;
+    }
     if (handle) {
       if (!this.#store.elementById(handle.id)) return;
       this.#gesture = { kind: "handle", ref: handle, startClient: input.client, moved: false, begun: false, heading: null };
@@ -706,6 +717,39 @@ export class BoardTools {
         return original ? translated(original, dx, dy) : element;
       }),
     }));
+  }
+
+  #beginTurn(input: PointerInput): void {
+    const list = this.#store.selected;
+    const centre = centreOf(list);
+    if (!centre) return;
+    this.#gesture = {
+      kind: "turn",
+      centre,
+      from: bearing(centre, this.#here()),
+      originals: new Map(list.map((element) => [element.id, element])),
+      startClient: input.client,
+      moved: false,
+      begun: false,
+      turned: 0,
+    };
+  }
+
+  #turnSelection(gesture: TurnGesture, input: PointerInput): void {
+    const dragged = this.#dragged(gesture, input);
+    if (!dragged.moved) return;
+    if (!dragged.begun) this.#store.begin();
+    const step = input.shift ? 15 : 5;
+    const turned = Math.round(signedDegrees(bearing(dragged.centre, this.#here()) - dragged.from) / step) * step;
+    const { originals, centre } = dragged;
+    this.#store.editPage((page) => ({
+      ...page,
+      elements: page.elements.map((element) => {
+        const original = originals.get(element.id);
+        return original ? rotatedAbout(original, centre, turned) : element;
+      }),
+    }));
+    this.#gesture = { ...dragged, begun: true, turned };
   }
 
   #startMove(gesture: MoveGesture): MoveGesture {
@@ -929,10 +973,11 @@ export class BoardTools {
       cls: draft.cls,
       shipId: draft.shipId,
       label: "",
-      heading: this.#headingAt(point),
+      heading: DEFAULT_HEADING,
       x: point[0],
       y: point[1],
-      rings: draft.side === "ally" && draft.cls === "dd" ? ["detect"] : [],
+      rings: [],
+      size: draft.size,
       build: "concealed",
       state: "active",
     };
@@ -1035,3 +1080,10 @@ function boxOf(corner: Point, other: Point): DraftBox {
 }
 
 const bearingOf = (ship: ShipElement, point: Point): number => bearing([ship.x, ship.y], point);
+
+const signedDegrees = (degrees: number): number => ((((degrees % 360) + 540) % 360) - 180);
+
+function turnHint(turned: number): string {
+  if (turned === 0) return "Drag around the group to turn it. Hold Shift for 15° steps.";
+  return `Group turned ${Math.abs(turned)}° ${turned < 0 ? "left" : "right"}. Hold Shift for 15° steps.`;
+}

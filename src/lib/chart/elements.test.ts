@@ -6,7 +6,9 @@ import {
   cloneElements,
   isInkStroke,
   isPlanElement,
+  mirrored,
   pinRoutes,
+  rotatedAbout,
   translated,
 } from "./elements";
 import type { ArrowElement, PlanElement, RouteElement, ShipElement, TextElement } from "./types";
@@ -63,6 +65,24 @@ describe("translated", () => {
     const original = route("r1", [[0, 0], [2, 2]]);
     translated(original, 5, 5);
     expect(original.points).toEqual([[0, 0], [2, 2]]);
+  });
+});
+
+describe("turning and mirroring", () => {
+  it("turns every anchor and a ship heading around a centre", () => {
+    const turned = rotatedAbout({ ...ship("s1", 4, 2), heading: 350 }, [2, 2], 90);
+    expect(turned).toMatchObject({ x: expect.closeTo(2, 9), y: expect.closeTo(4, 9), heading: 80 });
+    expect(rotatedAbout(arrow, [3, 1], 180)).toMatchObject({
+      a: [expect.closeTo(5, 9), expect.closeTo(1, 9)],
+      b: [expect.closeTo(1, 9), expect.closeTo(1, 9)],
+      control: [expect.closeTo(3, 9), expect.closeTo(-1, 9)],
+    });
+  });
+
+  it("mirrors positions across the middle of the map and turns ships to match", () => {
+    expect(mirrored({ ...ship("s1", 6, 8), heading: 135 }, "topBottom", 40)).toMatchObject({ x: 6, y: 32, heading: 45 });
+    expect(mirrored({ ...ship("s1", 6, 8), heading: 90 }, "leftRight", 40)).toMatchObject({ x: 34, y: 8, heading: 270 });
+    expect(mirrored(note, "leftRight", 40)).toMatchObject({ at: [36, 2] });
   });
 });
 

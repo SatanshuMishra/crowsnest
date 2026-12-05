@@ -119,13 +119,14 @@ describe("routes attached to ships", () => {
 
 describe("element guards", () => {
   it("accepts every well-formed element", () => {
-    for (const element of [ship("s1", 1, 1), route("r1", [[0, 0], [1, 1]], "s1"), arrow, note]) {
+    for (const element of [ship("s1", 1, 1), { ...ship("s2", 1, 1), torpIndex: 0 }, route("r1", [[0, 0], [1, 1]], "s1"), arrow, note]) {
       expect(isPlanElement(element)).toBe(true);
     }
   });
 
   it("rejects elements with a missing or mistyped field", () => {
     expect(isPlanElement({ ...ship("s1", 1, 1), cls: "frigate" })).toBe(false);
+    expect(isPlanElement({ ...ship("s1", 1, 1), torpIndex: "1" })).toBe(false);
     expect(isPlanElement({ ...route("r1", [[0, 0]]), points: [] })).toBe(false);
     expect(isPlanElement({ ...arrow, control: [1] })).toBe(false);
     expect(isPlanElement({ ...note, kind: "sticker" })).toBe(false);

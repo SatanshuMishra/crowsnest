@@ -1,5 +1,6 @@
 <script lang="ts">
   import { assignShip, normalHeading, patchShips, toggleRing } from "../../lib/chart/actions";
+  import { torpedoChoice } from "../../lib/chart/catalog.svelte";
   import { belowOf } from "../../lib/chart/chrome.svelte";
   import { formatKm } from "../../lib/chart/geometry";
   import { CLASSES } from "../../lib/chart/hulls";
@@ -59,6 +60,10 @@
   function setLabel(event: Event & { currentTarget: EventTarget & HTMLInputElement }) {
     const label = event.currentTarget.value.trim();
     if (label !== ship.label) patchShips([ship.id], { label });
+  }
+
+  function chooseTorpedo(event: Event & { currentTarget: EventTarget & HTMLSelectElement }) {
+    patchShips([ship.id], { torpIndex: Number(event.currentTarget.value) });
   }
 
   function setHeading(event: Event & { currentTarget: EventTarget & HTMLInputElement }) {
@@ -153,7 +158,15 @@
         {@const value = catalog.rangeValue(ship, kind.id)}
         <li class="range-row">
           <ChartSwitch label={kind.label} checked={ship.rings.includes(kind.id)} onchange={() => toggleRing([ship.id], kind.id)} />
-          <span class="range-value num">{value === null ? "—" : formatKm(value)}</span>
+          {#if kind.id === "torp" && stats.torp.length > 1}
+            <select class="text-input mini num" aria-label="Torpedo" value={torpedoChoice(stats.torp, ship.torpIndex)} onchange={chooseTorpedo}>
+              {#each stats.torp as km, choice (choice)}
+                <option value={choice}>{formatKm(km)}</option>
+              {/each}
+            </select>
+          {:else}
+            <span class="range-value num">{value === null ? "—" : formatKm(value)}</span>
+          {/if}
         </li>
       {/each}
     </ul>

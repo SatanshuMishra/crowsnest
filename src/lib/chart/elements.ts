@@ -191,6 +191,7 @@ const ELEMENT_FIELDS: { [K in PlanElement["kind"]]: FieldGuards<ElementOf<K>> } 
     x: isFiniteNumber,
     y: isFiniteNumber,
     rings: arrayOf(isRangeKindId),
+    torpIndex: isOptionalNumber,
     build: isShipBuild,
     state: isShipState,
   },

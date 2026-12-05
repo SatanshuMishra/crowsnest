@@ -20,6 +20,7 @@ import {
   startSide,
   statsFor,
   teamAnchors,
+  torpedoChoice,
   withLayouts,
 } from "./catalog.svelte";
 import type { ChartCap, ChartCatalog, ChartLayout, ChartShip } from "./types";
@@ -171,9 +172,13 @@ describe("ships", () => {
     expect(rangeValue(index, { ...desMoines, build: "concealed" }, "radar")).toBe(9.9);
   });
 
-  it("reads the longest torpedo and has no range for gear the ship lacks", () => {
+  it("reads the longest torpedo unless another is chosen, and has no range for gear the ship lacks", () => {
     const smaland = { shipId: "PWSD110", cls: "dd" as const, build: "stock" as const };
     expect(rangeValue(index, smaland, "torp")).toBe(12);
+    expect(rangeValue(index, { ...smaland, torpIndex: 0 }, "torp")).toBe(8);
+    expect(rangeValue(index, { ...smaland, torpIndex: 7 }, "torp")).toBe(12);
+    expect(torpedoChoice([8, 12], -3)).toBe(0);
+    expect(torpedoChoice([], undefined)).toBe(0);
     expect(rangeValue(index, smaland, "radar")).toBeNull();
     expect(availableRanges(index, smaland).map((kind) => kind.id)).toEqual(["detect", "air", "main", "torp"]);
   });

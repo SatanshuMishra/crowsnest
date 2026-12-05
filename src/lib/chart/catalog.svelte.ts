@@ -281,7 +281,7 @@ export interface ShipStats {
 }
 
 export type ShipLike = Pick<ShipElement, "shipId" | "cls">;
-export type BuiltShipLike = Pick<ShipElement, "shipId" | "cls" | "build">;
+export type BuiltShipLike = Pick<ShipElement, "shipId" | "cls" | "build" | "torpIndex">;
 
 export function classStats(cls: ShipClass): ShipStats {
   const defaults = CLASS_DEFAULTS[cls];
@@ -307,20 +307,25 @@ export function statsFor(index: CatalogIndex, element: ShipLike): ShipStats {
   return shipById(index, element.shipId) ?? classStats(element.cls);
 }
 
-function statValue(stats: ShipStats, key: RangeStatKey): number | null {
-  return key === "torp" ? (stats.torp.at(-1) ?? null) : stats[key];
+export function torpedoChoice(torpedoes: readonly number[], torpIndex: number | undefined): number {
+  const last = torpedoes.length - 1;
+  return Math.max(0, Math.min(last, Math.round(torpIndex ?? last)));
 }
 
-export function rangeOf(stats: ShipStats, kindId: RangeKindId, build: ShipBuild): number | null {
+function statValue(stats: ShipStats, key: RangeStatKey, torpIndex: number | undefined): number | null {
+  return key === "torp" ? (stats.torp[torpedoChoice(stats.torp, torpIndex)] ?? null) : stats[key];
+}
+
+export function rangeOf(stats: ShipStats, kindId: RangeKindId, build: ShipBuild, torpIndex?: number): number | null {
   const kind = RANGE_BY_ID.get(kindId);
-  const value = kind ? statValue(stats, kind.key) : null;
+  const value = kind ? statValue(stats, kind.key, torpIndex) : null;
   if (!kind || value === null || value === 0) return null;
   const built = kind.build && build !== "stock" ? value * CONCEALED_BUILD : value;
   return Math.round(built * 100) / 100;
 }
 
 export function rangeValue(index: CatalogIndex, element: BuiltShipLike, kindId: RangeKindId): number | null {
-  return rangeOf(statsFor(index, element), kindId, element.build);
+  return rangeOf(statsFor(index, element), kindId, element.build, element.torpIndex);
 }
 
 export function availableRanges(index: CatalogIndex, element: ShipLike): RangeKind[] {

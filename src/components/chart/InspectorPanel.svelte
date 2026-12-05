@@ -129,6 +129,13 @@
     width: 6rem;
   }
 
+  .inspector-panel :global(.text-input.mini) {
+    flex: none;
+    width: auto;
+    min-height: 26px;
+    font-size: var(--fs-xs);
+  }
+
   .inspector-panel :global(.text-input:focus) {
     border-color: transparent;
     outline: 2px solid var(--focus);

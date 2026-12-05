@@ -154,6 +154,48 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 9,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Ship icon size",
+        body: "Select ships in the Chart room and drag Icon size, or use that size for every ship in the plan and each one you add next.",
+        hero: { kind: "glyphs", icons: ["resize"] },
+        wash: "teal",
+      },
+      {
+        title: "Turn together",
+        body: "Select several ships and drag the turn handle on the board, or pick a turn from the right-click menu, to turn them as one.",
+        hero: { kind: "glyphs", icons: ["turn"] },
+        wash: "amber",
+      },
+      {
+        title: "Mirrored copies",
+        body: "Mirror a selection onto the other half of the map, from the inspector or the right-click menu, to plan the other side with the same moves.",
+        hero: { kind: "glyphs", icons: ["mirror"] },
+        wash: "violet",
+      },
+      {
+        title: "Plan groups",
+        body: "Drag a plan into or out of a group in the plan list, and right-click a plan or group for its options.",
+        hero: { kind: "glyphs", icons: ["folder"] },
+        wash: "green",
+      },
+      {
+        title: "Ruler from the menu",
+        body: "Choose Ruler in the right-click menu on the board, then click where it starts and where it ends.",
+        hero: { kind: "glyphs", icons: ["ruler"] },
+        wash: "teal",
+      },
+      {
+        title: "New ship defaults",
+        body: "New ships face right at a slightly larger size, and destroyers start with their detection ring off.",
+        hero: { kind: "glyphs", icons: ["anchor"] },
+        wash: "amber",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

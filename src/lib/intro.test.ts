@@ -39,6 +39,12 @@ const EVERY_RELEASE = [
   "Chart room",
   "Real ship ranges",
   "Present and share",
+  "Ship icon size",
+  "Turn together",
+  "Mirrored copies",
+  "Plan groups",
+  "Ruler from the menu",
+  "New ship defaults",
   "step 1",
   "step 2",
   "step 3",
@@ -82,7 +88,11 @@ describe("onboardingPages", () => {
   });
 
   it("shows someone who saw release 7 the three Chart room pages alone", () => {
-    expect(titles(onboardingPages("release", 7))).toEqual(["Chart room", "Real ship ranges", "Present and share"]);
+    expect(titles(onboardingPages("release", 7, RELEASES.slice(0, 8)))).toEqual([
+      "Chart room",
+      "Real ship ranges",
+      "Present and share",
+    ]);
   });
 
   it("gives every Chart room page a glyph hero from the title bar icon set and its own wash", () => {
@@ -94,6 +104,32 @@ describe("onboardingPages", () => {
       { kind: "glyphs", icons: ["share"] },
     ]);
     expect(new Set(release?.features.map((feature) => feature.wash)).size).toBe(3);
+  });
+
+  it("shows someone who saw release 8 the six Chart room tuning pages alone", () => {
+    expect(titles(onboardingPages("release", 8))).toEqual([
+      "Ship icon size",
+      "Turn together",
+      "Mirrored copies",
+      "Plan groups",
+      "Ruler from the menu",
+      "New ship defaults",
+    ]);
+  });
+
+  it("gives every tuning page its own glyph and never repeats a wash on neighbouring pages", () => {
+    const release = RELEASES.find((entry) => entry.version === 9);
+    expect(release?.appearanceSteps).toBe(false);
+    expect(release?.features.map((feature) => feature.hero)).toEqual([
+      { kind: "glyphs", icons: ["resize"] },
+      { kind: "glyphs", icons: ["turn"] },
+      { kind: "glyphs", icons: ["mirror"] },
+      { kind: "glyphs", icons: ["folder"] },
+      { kind: "glyphs", icons: ["ruler"] },
+      { kind: "glyphs", icons: ["anchor"] },
+    ]);
+    const washes = release?.features.map((feature) => feature.wash) ?? [];
+    expect(washes.every((wash, index) => index === 0 || wash !== washes[index - 1])).toBe(true);
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {
@@ -118,6 +154,12 @@ describe("onboardingPages", () => {
       "Chart room",
       "Real ship ranges",
       "Present and share",
+      "Ship icon size",
+      "Turn together",
+      "Mirrored copies",
+      "Plan groups",
+      "Ruler from the menu",
+      "New ship defaults",
       "Division marks",
       "step 1",
       "step 2",

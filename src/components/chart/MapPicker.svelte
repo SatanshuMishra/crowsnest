@@ -3,7 +3,7 @@
   import { createPlan, setPlanSetup } from "../../lib/chart/actions";
   import { chartCatalog, sideOfTeam, startSide, type ChartMode, type CompassSide } from "../../lib/chart/catalog.svelte";
   import { playableOrigin } from "../../lib/chart/geometry";
-  import { mapArt } from "../../lib/chart/map-art";
+  import { mapImage } from "../../lib/chart/map-art";
   import { colorVar } from "../../lib/chart/menus";
   import { overlays } from "../../lib/chart/overlays.svelte";
   import { chart } from "../../lib/chart/store.svelte";
@@ -137,10 +137,10 @@
 
 {#snippet art(entry: ChartMap, large: boolean)}
   <span class="map-art" class:large>
-    {#await mapArt(entry.id, "water") then src}
+    {#await mapImage(entry.id, "water") then src}
       {#if src}<img {src} alt="" />{/if}
     {/await}
-    {#await mapArt(entry.id, "land") then src}
+    {#await mapImage(entry.id, "land") then src}
       {#if src}<img {src} alt="" />{/if}
     {/await}
   </span>

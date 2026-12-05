@@ -3,19 +3,18 @@ import { flushSync } from "svelte";
 import { chartApi } from "./api";
 import { board } from "./board.svelte";
 import type { ChartMode } from "./catalog.svelte";
-import { mapArt } from "./map-art";
+import { MAP_LAYERS, mapImage } from "./map-art";
 import { chart } from "./store.svelte";
-import type { ChartMap, MapLayer, Page } from "./types";
+import type { ChartMap, Page } from "./types";
 
 export const EXPORT_SIZE = 1600;
 export const EXPORT_BOARD_PX = 800;
 export const FOOTER_HEIGHT = 56;
 export const MUTED_MAP_FILTER = "saturate(0.42) brightness(0.92)";
-export const LEFT_OUT_LAYERS: readonly string[] = ["map", "onion", "selection", "draft", "laser", "snap"];
+export const LEFT_OUT_LAYERS: readonly string[] = ["map", "onion", "selection", "draft", "laser"];
 export const INK_LAYER = "ink";
 export const NO_PAGE_MESSAGE = "Open a plan to make a picture of its page.";
 
-const MAP_LAYERS: readonly MapLayer[] = ["water", "land"];
 const BASE64_CHUNK = 0x8000;
 const FILE_NAME_FORBIDDEN = new Set(["/", ":", "*", "?", '"', "<", ">", "|", String.fromCharCode(92)]);
 
@@ -119,7 +118,7 @@ function loadImage(source: string): Promise<HTMLImageElement> {
 }
 
 async function mapLayers(mapId: string): Promise<HTMLImageElement[]> {
-  const sources = await Promise.all(MAP_LAYERS.map((layer) => mapArt(mapId, layer)));
+  const sources = await Promise.all(MAP_LAYERS.map((layer) => mapImage(mapId, layer)));
   const settled = await Promise.allSettled(sources.flatMap((source) => (source ? [loadImage(source)] : [])));
   return settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
 }

@@ -117,6 +117,16 @@
   --plan-halo: rgb(6 10 12 / 88%);
   --plan-cap: rgb(255 255 255 / 82%);
   --laser: #ffd84d;
+  --laser-core: #fffbe6;
+  --board-outside: rgb(0 0 0 / 45%);
+  --board-frame: rgb(255 255 255 / 32%);
+  --board-grid: rgb(255 255 255 / 13%);
+  --board-grid-label: rgb(255 255 255 / 60%);
+  --board-grid-halo: rgb(0 0 0 / 50%);
+  --board-tag-edge: rgb(255 255 255 / 16%);
+  --board-tag-detail: rgb(255 255 255 / 72%);
+  --board-eraser: rgb(255 255 255 / 8%);
+  --board-map-muted: saturate(0.42) brightness(0.92);
   --glass: rgb(26 26 26 / 86%);
 }
 

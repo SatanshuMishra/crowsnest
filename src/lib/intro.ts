@@ -130,6 +130,30 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 8,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Chart room",
+        body: "Open the chart button in the title bar to plan on any map, with its cap layouts ready to draw over.",
+        hero: { kind: "glyphs", icons: ["chart"] },
+        wash: "teal",
+      },
+      {
+        title: "Real ship ranges",
+        body: "Place friendly and enemy ships, pick the exact ship, and show its detection, gun, torpedo and radar rings.",
+        hero: { kind: "glyphs", icons: ["rings"] },
+        wash: "amber",
+      },
+      {
+        title: "Present and share",
+        body: "Give each phase of a battle its own page, talk it through with ink and a laser pointer, and share a plan with a code.",
+        hero: { kind: "glyphs", icons: ["share"] },
+        wash: "violet",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

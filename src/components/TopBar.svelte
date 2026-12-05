@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Screen = "monitor" | "settings" | "setup" | "boot";
+  export type Screen = "monitor" | "settings" | "chart" | "setup" | "boot";
 </script>
 
 <script lang="ts">
@@ -42,7 +42,10 @@
   const battle = $derived(snapshot?.battle ?? null);
   const region = $derived(battle?.region ?? snapshot?.install?.region ?? null);
   const onMonitor = $derived(screen === "monitor");
-  const titled = $derived(onMonitor || screen === "settings");
+  const onChart = $derived(screen === "chart");
+  const titled = $derived(onMonitor || onChart || screen === "settings");
+  const inBattle = $derived(snapshot?.phase === "loading" || snapshot?.phase === "inBattle");
+  const showsMatch = $derived(battle !== null && (onMonitor || (onChart && inBattle)));
   const lastBattle = $derived(onMonitor && battle !== null && snapshot?.phase === "waiting");
   const status = $derived(snapshot ? connectionStatus(snapshot) : null);
   const watchedFolder = $derived(app.settings?.replaysDirOverride ?? snapshot?.install?.replaysDir ?? null);
@@ -122,6 +125,10 @@
   function toggleSettings() {
     app.view = app.view === "settings" ? "monitor" : "settings";
   }
+
+  function toggleChart() {
+    app.view = app.view === "chart" ? "monitor" : "chart";
+  }
 </script>
 
 <header class="top-bar" use:windowDrag>
@@ -133,7 +140,7 @@
         tabindex={onMonitor ? -1 : undefined}
         {@attach onMonitor && focusViewHeading}
       >
-        {#if onMonitor && battle}
+        {#if showsMatch && battle}
           <span class="visually-hidden">Crowsnest, </span>{matchType(battle.arena.gameType, battle.arena.matchGroup)}
         {:else}
           Crowsnest
@@ -181,6 +188,7 @@
         aria-disabled={availability.hasBattle && !canRefresh(availability) ? "true" : undefined}
         onclick={refresh}
       />
+      <IconButton icon="chart" label="Chart room" pressed={onChart} onclick={toggleChart} />
       <IconButton icon="settings" label="Settings" pressed={screen === "settings"} onclick={toggleSettings} />
     </div>
   {/if}

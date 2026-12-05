@@ -14,6 +14,7 @@
   import { app } from "./lib/state.svelte";
   import { toasts } from "./lib/toast.svelte";
   import type { Settings as SettingsValues } from "./lib/types";
+  import ChartRoom from "./views/ChartRoom.svelte";
   import Monitor from "./views/Monitor.svelte";
   import Settings from "./views/Settings.svelte";
   import Setup from "./views/Setup.svelte";
@@ -56,7 +57,9 @@
   const needsSetup = $derived(
     app.snapshot?.phase === "needsInstall" || app.snapshot?.phase === "needsApplicationId",
   );
-  const screen = $derived(app.view === "settings" ? "settings" : needsSetup ? "setup" : "monitor");
+  const screen = $derived<Exclude<Screen, "boot">>(
+    app.view === "settings" ? "settings" : app.view === "chart" ? "chart" : needsSetup ? "setup" : "monitor",
+  );
   const ready = $derived(startError === null && app.snapshot !== null && app.settings !== null);
   const barScreen = $derived<Screen>(ready ? screen : "boot");
 
@@ -118,6 +121,8 @@
         <div class="screen" inert={app.setup !== null}>
           {#if screen === "settings"}
             <Settings />
+          {:else if screen === "chart"}
+            <ChartRoom />
           {:else if screen === "setup"}
             <Setup />
           {:else}

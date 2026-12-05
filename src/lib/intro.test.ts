@@ -36,6 +36,9 @@ const EVERY_RELEASE = [
   "Captain builds",
   "Skill cards",
   "Upgrades and signals",
+  "Chart room",
+  "Real ship ranges",
+  "Present and share",
   "step 1",
   "step 2",
   "step 3",
@@ -75,7 +78,22 @@ describe("onboardingPages", () => {
   });
 
   it("shows someone who saw release 6 the upgrades and signals page alone", () => {
-    expect(titles(onboardingPages("release", 6))).toEqual(["Upgrades and signals"]);
+    expect(titles(onboardingPages("release", 6, RELEASES.slice(0, 7)))).toEqual(["Upgrades and signals"]);
+  });
+
+  it("shows someone who saw release 7 the three Chart room pages alone", () => {
+    expect(titles(onboardingPages("release", 7))).toEqual(["Chart room", "Real ship ranges", "Present and share"]);
+  });
+
+  it("gives every Chart room page a glyph hero from the title bar icon set and its own wash", () => {
+    const release = RELEASES.find((entry) => entry.version === 8);
+    expect(release?.appearanceSteps).toBe(false);
+    expect(release?.features.map((feature) => feature.hero)).toEqual([
+      { kind: "glyphs", icons: ["chart"] },
+      { kind: "glyphs", icons: ["rings"] },
+      { kind: "glyphs", icons: ["share"] },
+    ]);
+    expect(new Set(release?.features.map((feature) => feature.wash)).size).toBe(3);
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {
@@ -97,6 +115,9 @@ describe("onboardingPages", () => {
       "Captain builds",
       "Skill cards",
       "Upgrades and signals",
+      "Chart room",
+      "Real ship ranges",
+      "Present and share",
       "Division marks",
       "step 1",
       "step 2",

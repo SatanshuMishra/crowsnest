@@ -58,3 +58,29 @@ All colour, spacing, type and motion values live as CSS custom properties in `sr
 - Toast: one at a time at the bottom right, `--toast-width` wide, for the outcome of something the user started, such as saving appearance or refreshing statistics. A check or error icon, a title, one line of detail, an optional action and a dismiss button. A 2 px bar depletes over `--toast-life` and pauses while the pointer or focus is on the toast; errors stay until dismissed. Success is announced politely and errors as alerts, without moving focus.
 - Errors appear inline next to what failed, never in a modal. A failed action the user started, such as Refresh, also raises an error toast with Try again.
 - Motion is short and purposeful: a screen fades up 8 px when you switch views, a new battle's tables fade in, arriving values fade in over their skeletons, the player sheet slides in and out with its content kept while it closes, a skill card fades in as it lifts into place, buttons press down 1 px and icon buttons scale slightly, the onboarding card rises and fades in over a fading scrim and leaves faster than it came, each of its pages slides in from the side it was reached from, the card widens smoothly into the appearance steps, and a toast slides up and its bar depletes. All motion stops when the system asks for reduced motion, except the toast bar, which keeps its timing so the toast still shows how long it will stay.
+
+## Chart room
+
+The tactics planner opened from the chart button in the title bar. The board is its own dark or light surface; everything around it uses the tokens above.
+
+### Tokens
+
+- Board: `--board-bg` is `#0e0f10` in dark and `#e9eaeb` in light. `--glass` is the translucent surface for docks and floating panels: `rgb(26 26 26 / 86%)` in dark, `rgb(255 255 255 / 88%)` in light.
+- Plan colours: `--plan-ally` `#4fd1c5` and `--plan-enemy` `#ff8a7a`, which switch to `#56b4e9` and `#f39a2b` under the colour-blind friendly palette in both themes. `--plan-amber` `#f2c063`, `--plan-violet` `#b79cff`, `--plan-blue` `#8ab4f8` and `--plan-ink` `#f4f4f4` are the drawing colours; `--plan-halo` `rgb(6 10 12 / 88%)` sits behind marks so they read on any map, and `--plan-cap` `rgb(255 255 255 / 82%)` draws cap rings. `--laser` `#ffd84d` is the pointer and lives for `--laser-life`, 1100 ms.
+- Layout: `--inspector-width` 17.5rem, `--plan-header-height` 2.75rem, `--pagebar-height` 2.5rem, `--dock-button` 34px, `--marker-size` 22px, `--map-picker-width` 60rem and `--map-picker-height` 38rem.
+- Radial menu: `--radial-hub` 34px, `--radial-inner` 46px, `--radial-outer` 118px and `--radial-icon-ring` 82px.
+
+### Class glyphs
+
+- Shapes are the game's own minimap shapes, kept in `src/lib/chart/hulls.ts` as polygons scaled by 1.3 around the hull centre: a triangle for destroyers and submarines, a pentagon for cruisers, battleships and carriers, each with the class's inner pieces. Do not redraw or restyle them.
+- A glyph sits on a `--plan-halo` rim so it reads on any map. Allies are filled in `--plan-ally` and enemies in `--plan-enemy`; colour is never the only cue, because the shape names the class.
+- A ship that is not spotted is hollow: the pieces keep only a 0.9 outline in the side colour and the rim fades to 55%.
+- `HullMark` draws inside a board's SVG; `ClassGlyph` wraps it as a standalone 24 by 24 icon, 20px by default. Chart icons are `ChartIcon`, drawn in the same 24 by 24 stroke style as `Icon`.
+
+### Radial menu
+
+An annulus around the pointer: the hub radius is half of `--radial-hub`, the ring runs from an inner radius of 44 to an outer radius of 118 (`OUTER`), and each item's icon sits on a circle of radius 80 (`ICON_R`). Submenus open as a trail of beads that reaches 70 beyond the outer edge. The menu keeps 12 beyond the outer radius from every window edge.
+
+### Board layering
+
+From the bottom, each a group inside one pan and zoom world: map art, frame, grid, caps, onion skin of the previous page, plan elements, selection, rulers, ink, the draft being drawn, and the laser on top.

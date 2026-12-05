@@ -35,10 +35,26 @@ export function windowDrag(node: HTMLElement) {
   };
 }
 
+export type BeforeClose = () => Promise<void>;
+
+let beforeClose: readonly BeforeClose[] = [];
+
+export function onBeforeClose(task: BeforeClose): () => void {
+  beforeClose = [...beforeClose, task];
+  return () => {
+    beforeClose = beforeClose.filter((entry) => entry !== task);
+  };
+}
+
+async function closeAfterPendingWork(): Promise<void> {
+  await Promise.allSettled(beforeClose.map((task) => Promise.resolve().then(task)));
+  await getCurrentWindow().close();
+}
+
 export const windowFrame = {
   minimize: () => ignoreFailure(getCurrentWindow().minimize()),
   toggleMaximize: () => ignoreFailure(getCurrentWindow().toggleMaximize()),
-  close: () => ignoreFailure(getCurrentWindow().close()),
+  close: () => ignoreFailure(closeAfterPendingWork()),
   isMaximized: () => getCurrentWindow().isMaximized(),
   onResized: (handler: () => void) => getCurrentWindow().onResized(handler),
 };

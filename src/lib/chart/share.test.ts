@@ -3,6 +3,8 @@ import { ChartCatalogStore } from "./catalog.svelte";
 import {
   importPayload,
   MAX_CODE_LENGTH,
+  MAX_MARK_POINTS,
+  MAX_PAGE_ELEMENTS,
   MAX_PAYLOAD_BYTES,
   readShareCode,
   SHARE_MESSAGES,
@@ -12,7 +14,7 @@ import {
   type SharePayload,
 } from "./share";
 import { ChartStore } from "./store.svelte";
-import type { ChartCatalog, InkStroke, Library, RouteElement, ShipElement } from "./types";
+import type { ChartCatalog, InkStroke, Library, PlanElement, RouteElement, ShipElement } from "./types";
 
 const backend = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: backend.invoke }));
@@ -156,6 +158,15 @@ describe("rejecting codes", () => {
     expect(await rejection(await codeOf({ ...payload(), v: 2 }))).toEqual(new ShareCodeError(SHARE_MESSAGES.noPlan));
   });
 
+  it("refuses a code whose page holds more marks or points than a plan needs", async () => {
+    const crowd = Array.from({ length: MAX_PAGE_ELEMENTS + 1 }, (_, index) => ({ ...ship, id: `s${index}` }));
+    const crowded = payload({ pages: [{ name: "Spawn", clock: "20:00", elements: crowd, ink: [] }] });
+    expect(await rejection(await codeOf(crowded))).toEqual(new ShareCodeError(SHARE_MESSAGES.tooLarge));
+    const long: RouteElement = { ...route, points: Array.from({ length: MAX_MARK_POINTS + 1 }, (_, index) => [index % 40, 1]) };
+    const winding = payload({ pages: [{ name: "Spawn", clock: "20:00", elements: [long], ink: [] }] });
+    expect(await rejection(await codeOf(winding))).toEqual(new ShareCodeError(SHARE_MESSAGES.tooLarge));
+  });
+
   it("refuses a code that is too long to paste or unpacks to too much", async () => {
     expect(await rejection(SHARE_PREFIX + "a".repeat(MAX_CODE_LENGTH))).toEqual(new ShareCodeError(SHARE_MESSAGES.tooLarge));
     const bomb = await codeOf({ ...payload(), padding: " ".repeat(MAX_PAYLOAD_BYTES) });
@@ -193,7 +204,32 @@ describe("importPayload", () => {
     expect(store.plan).toMatchObject({ id: planId, name: "Shared push", team: 1 });
     expect(store.library.groups[0]).toMatchObject({ collapsed: false, planIds: [planId, "plan-a"] });
     expect(store.page?.name).toBe("Spawn");
-    expect(store.elementById("r1")).toMatchObject({ points: [[10.123456, 12], [15, 15]] });
+    const placed = store.elements;
+    const importedShip = placed.find((element) => element.kind === "ship");
+    expect(placed.find((element) => element.kind === "route")).toMatchObject({
+      shipId: importedShip?.id,
+      points: [[10.123456, 12], [15, 15]],
+    });
+  });
+
+  it("gives every imported mark a fresh id, so repeated ids in a code cannot break the board", async () => {
+    const store = await openStore();
+    const twin: ShipElement = { ...ship, label: "Twin", rings: ["detect", "detect", "air"] };
+    importPayload(payload({ pages: [{ name: "Spawn", clock: "20:00", elements: [ship, twin], ink: [stroke, stroke] }] }), null, store);
+    const ids = [...store.elements.map((element) => element.id), ...(store.page?.ink ?? []).map((mark) => mark.id)];
+    expect(new Set(ids).size).toBe(4);
+    expect(ids).not.toContain("s1");
+    expect(store.elements.find((element) => element.kind === "ship" && element.label === "Twin")).toMatchObject({
+      rings: ["detect", "air"],
+    });
+  });
+
+  it("keeps only the fields a mark is known to have", async () => {
+    const store = await openStore();
+    const padded = { ...ship, pad: "x".repeat(1000) } as PlanElement;
+    importPayload(payload({ pages: [{ name: "Spawn", clock: "20:00", elements: [padded], ink: [{ ...stroke, pad: 1 } as InkStroke] }] }), null, store);
+    expect(Object.keys(store.elements[0] ?? {})).not.toContain("pad");
+    expect(Object.keys(store.page?.ink[0] ?? {})).not.toContain("pad");
   });
 
   it("puts a plan for a map this install lacks on the first map", async () => {

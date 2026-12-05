@@ -94,10 +94,15 @@ export function attachRoutesAtShips(list: readonly PlanElement[]): PlanElement[]
 const freshId = (element: PlanElement): string => uid(element.kind === "ship" ? "s" : element.kind.charAt(0));
 
 export function cloneElements(list: readonly PlanElement[], dx = 0, dy = 0): PlanElement[] {
-  const ids = new Map(list.map((element) => [element.id, freshId(element)]));
-  return list.map((element) => {
-    const copy = { ...translated(element, dx, dy), id: ids.get(element.id) ?? freshId(element) };
-    return copy.kind === "route" && copy.shipId ? { ...copy, shipId: ids.get(copy.shipId) ?? null } : copy;
+  const fresh = list.map(freshId);
+  const firstCopyOf = new Map(
+    list.flatMap((element, index) =>
+      list.findIndex((other) => other.id === element.id) === index ? [[element.id, fresh[index] ?? freshId(element)] as const] : [],
+    ),
+  );
+  return list.map((element, index) => {
+    const copy = { ...translated(element, dx, dy), id: fresh[index] ?? freshId(element) };
+    return copy.kind === "route" && copy.shipId ? { ...copy, shipId: firstCopyOf.get(copy.shipId) ?? null } : copy;
   });
 }
 
@@ -245,4 +250,22 @@ const INK_FIELDS: FieldGuards<InkStroke> = {
 
 export function isInkStroke(value: unknown): value is InkStroke {
   return isRecord(value) && hasFields(value, INK_FIELDS);
+}
+
+function knownFields(value: object, guards: object): Record<string, unknown> {
+  const source = new Map(Object.entries(value));
+  return Object.fromEntries(
+    Object.keys(guards)
+      .filter((key) => source.get(key) !== undefined)
+      .map((key) => [key, source.get(key)]),
+  );
+}
+
+export function knownElement(element: PlanElement): PlanElement {
+  const known = { ...knownFields(element, ELEMENT_FIELDS[element.kind]), kind: element.kind } as PlanElement;
+  return known.kind === "ship" ? { ...known, rings: [...new Set(known.rings)] } : known;
+}
+
+export function knownInkStroke(stroke: InkStroke): InkStroke {
+  return knownFields(stroke, INK_FIELDS) as unknown as InkStroke;
 }

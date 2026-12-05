@@ -153,12 +153,7 @@ export async function renderPagePng(options: ImageOptions = {}): Promise<Blob> {
   context.filter = muted ? MUTED_MAP_FILTER : "none";
   art.forEach((image) => context.drawImage(image, 0, 0, size, size));
   context.filter = "none";
-  const url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml" }));
-  try {
-    context.drawImage(await loadImage(url), 0, 0, size, size);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  context.drawImage(await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`), 0, 0, size, size);
   const baseline = size + 36;
   context.fillStyle = token("--text");
   context.font = `600 22px ${token("--font-display")}`;

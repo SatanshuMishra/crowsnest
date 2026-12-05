@@ -1,4 +1,16 @@
-import { arrayOf, hasFields, isInkStroke, isPlanElement, isRecord, isString, pinRoutes, type FieldGuards } from "./elements";
+import {
+  arrayOf,
+  cloneElements,
+  hasFields,
+  isInkStroke,
+  isPlanElement,
+  isRecord,
+  isString,
+  knownElement,
+  knownInkStroke,
+  pinRoutes,
+  type FieldGuards,
+} from "./elements";
 import { uid } from "./geometry";
 import { chart, withPlanFirstInGroup, type ChartStore } from "./store.svelte";
 import type { InkStroke, Library, Page, Plan, PlanElement, Team } from "./types";
@@ -8,13 +20,16 @@ export const SHARE_PREFIX = `CRN${SHARE_VERSION}.`;
 export const MAX_CODE_LENGTH = 500_000;
 export const MAX_PAYLOAD_BYTES = 4_000_000;
 export const MAX_SHARED_PAGES = 64;
+export const MAX_PAGE_ELEMENTS = 600;
+export const MAX_PAGE_STROKES = 1500;
+export const MAX_MARK_POINTS = 4000;
 
 const BASE64_CHUNK = 0x8000;
 
 export const SHARE_MESSAGES = {
   notCode: `This is not a Crowsnest plan code. Codes start with ${SHARE_PREFIX}`,
   newer: "This code comes from a newer Crowsnest. Update Crowsnest, then paste it again.",
-  tooLarge: "This code is too large to be a plan. Ask the sender for a plan with fewer pages.",
+  tooLarge: "This code is too large to be a plan. Ask the sender for a smaller plan.",
   damaged: "The code is incomplete or damaged. Copy it again from the sender.",
   noPlan: "The code does not hold a plan.",
   missingPlan: "That plan no longer exists.",
@@ -112,7 +127,18 @@ export async function readShareCode(code: string): Promise<SharePayload> {
   if (!/^[A-Za-z0-9_-]+$/.test(body)) throw new ShareCodeError(SHARE_MESSAGES.damaged);
   const payload = parseSharePayload(await decode(body));
   if (!payload) throw new ShareCodeError(SHARE_MESSAGES.noPlan);
+  if (!payload.pages.every(withinPageLimits)) throw new ShareCodeError(SHARE_MESSAGES.tooLarge);
   return payload;
+}
+
+const pointCount = (mark: PlanElement | InkStroke): number => ("points" in mark ? mark.points.length : 0);
+
+export function withinPageLimits(page: SharedPage): boolean {
+  return (
+    page.elements.length <= MAX_PAGE_ELEMENTS &&
+    page.ink.length <= MAX_PAGE_STROKES &&
+    [...page.elements, ...page.ink].every((mark) => pointCount(mark) <= MAX_MARK_POINTS)
+  );
 }
 
 async function decode(body: string): Promise<unknown> {
@@ -132,8 +158,8 @@ export function importPayload(payload: SharePayload, groupId: string | null = nu
       id: uid("p"),
       name: entry.name || "Page",
       clock: entry.clock,
-      elements: pinRoutes(entry.elements),
-      ink: entry.ink,
+      elements: pinRoutes(cloneElements(entry.elements.map(knownElement))),
+      ink: entry.ink.map((stroke) => ({ ...knownInkStroke(stroke), id: uid("i") })),
     };
     return entry.notes === undefined ? page : { ...page, notes: entry.notes };
   });

@@ -329,16 +329,18 @@ fn read_guarded(replay: &FoundReplay, build: u32, specs: &GameSpecs<'_>) -> Read
 }
 
 fn read_replay(replay: &FoundReplay, build: u32, specs: &GameSpecs<'_>) -> Reading {
-    let Some(opened) =
-        read_prefix(&replay.path).and_then(|bytes| ReplayFile::from_partial_bytes(&bytes).ok())
-    else {
+    let Some((prefix, meta)) = read_prefix(&replay.path).and_then(|bytes| {
+        ReplayFile::meta_from_bytes(&bytes)
+            .ok()
+            .map(|meta| (bytes, meta))
+    }) else {
         log::warn!(
             "no cap layout was read from {}: the replay did not open",
             replay.name
         );
         return Reading::Settled(None);
     };
-    let Some(recorded) = Version::try_from_client_exe(&opened.meta.clientVersionFromExe) else {
+    let Some(recorded) = Version::try_from_client_exe(&meta.clientVersionFromExe) else {
         log::warn!(
             "no cap layout was read from {}: the replay names no game version",
             replay.name
@@ -350,7 +352,11 @@ fn read_replay(replay: &FoundReplay, build: u32, specs: &GameSpecs<'_>) -> Readi
         .map(|recorded_build| recorded_build.cmp(&build))
     {
         Some(Ordering::Equal) => specs.get().map_or(Reading::Deferred, |specs| {
-            Reading::Settled(layout_in(&opened, specs, recorded))
+            Reading::Settled(
+                ReplayFile::from_partial_bytes(&prefix)
+                    .ok()
+                    .and_then(|opened| layout_in(&opened, specs, recorded)),
+            )
         }),
         Some(Ordering::Greater) => Reading::Deferred,
         Some(Ordering::Less) | None => Reading::Settled(None),
@@ -452,11 +458,16 @@ fn field<'v, 'a>(value: &'v ArgValue<'a>, name: &str) -> Option<&'v ArgValue<'a>
 
 fn cap_in(created: &EntityCreatePacket<'_>) -> Option<RawCap> {
     let point = field(created.props.get(COMPONENTS_PROPERTY)?, CONTROL_POINT)?;
+    let radius = created.props.get(RADIUS_PROPERTY)?.as_f32()?;
+    let placed = [created.position.x, created.position.z, radius];
+    if !placed.iter().all(|value| value.is_finite()) || radius <= 0.0 {
+        return None;
+    }
     Some(RawCap {
         index: field(point, POINT_INDEX)?.as_i32()?,
         x: to_tenth(created.position.x),
         z: to_tenth(created.position.z),
-        radius: to_tenth(created.props.get(RADIUS_PROPERTY)?.as_f32()?),
+        radius: to_tenth(radius),
         kind: u8::try_from(field(point, POINT_KIND)?.as_u32()?).ok()?,
         team: created.props.get(TEAM_PROPERTY)?.as_i32()?,
     })

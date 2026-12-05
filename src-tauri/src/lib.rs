@@ -1,6 +1,7 @@
 mod arena;
 mod body;
 mod captain;
+mod chart;
 mod commands;
 mod game;
 mod model;

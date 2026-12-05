@@ -279,7 +279,7 @@
       </section>
     </div>
     <footer class="foot">
-      <p class="note">Caps come from your own replays, so a layout you have not played yet shows the map alone.</p>
+      <p class="note">Crowsnest knows the caps of most layouts and learns more from your replays. A layout with no caps yet shows the map alone.</p>
       <Button variant="primary" size="sm" disabled={!map} onclick={confirm}>{editing ? "Apply" : "Create plan"}</Button>
       <Button size="sm" onclick={close}>Cancel</Button>
     </footer>

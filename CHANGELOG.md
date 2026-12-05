@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.4.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.3.0...v1.4.0) (2026-12-05)
+
+
+### Features
+
+* **chart:** add a tactics planner with maps, ships and share codes ([fa6a3cd](https://github.com/SatanshuMishra/crowsnest/commit/fa6a3cd6b6967771f7f2ea19df4a1fd51216f865))
+* **chart:** add Chart room tokens, icons and release notes ([c4599dd](https://github.com/SatanshuMishra/crowsnest/commit/c4599dde9588d7411fe9b6b97727a76d7479a666))
+* **chart:** add the Chart room board and its tools ([e575fdc](https://github.com/SatanshuMishra/crowsnest/commit/e575fdc2b710261d2982f278bf83062135adf4e1))
+* **chart:** add the Chart room data contract ([158a936](https://github.com/SatanshuMishra/crowsnest/commit/158a936f29bdc1cb64d14d7b5495555372d786c1))
+* **chart:** add the Chart room data layer ([290406e](https://github.com/SatanshuMishra/crowsnest/commit/290406ebd8fce4943614205d899ab62c42c95fd7))
+* **chart:** add the Chart room overlays ([1534122](https://github.com/SatanshuMishra/crowsnest/commit/1534122dad1ba592186ad7bafdce7437883a437b))
+* **chart:** add the Chart room panels and chrome ([0a9dbfd](https://github.com/SatanshuMishra/crowsnest/commit/0a9dbfd048e0e96bbb8d8993b5c5fc85dc162705))
+* **chart:** choose which torpedo a ship's range ring shows ([23dbddf](https://github.com/SatanshuMishra/crowsnest/commit/23dbddf714bd041b09c4f12adeb6f04fb7df0a4b))
+* **chart:** fill every map and mode from WoWs Toolkit layouts ([f478dc1](https://github.com/SatanshuMishra/crowsnest/commit/f478dc1d0fb571c17a1947b8fd9b98fe5d1c1f41))
+* **chart:** harvest cap layouts from replays ([20443d3](https://github.com/SatanshuMishra/crowsnest/commit/20443d39fa3034108e0682732ff23d82c0a0c7eb))
+* **chart:** open the Chart room from the title bar ([b9c185e](https://github.com/SatanshuMishra/crowsnest/commit/b9c185e8342c7381f1cfee8b0df35d1ba9812dbd))
+* **chart:** read maps, ships and plans for the Chart room ([a056ceb](https://github.com/SatanshuMishra/crowsnest/commit/a056ceb7bf240e4d46dcfcddb769bae88a9a372f))
+
+
+### Bug Fixes
+
+* **chart:** connect the board to the panels and the picture export ([a8ccf87](https://github.com/SatanshuMishra/crowsnest/commit/a8ccf8784a3a472c941e1e667351d6ce37bf7932))
+* **chart:** harden share codes, the replay harvest and picture export ([feb54ee](https://github.com/SatanshuMishra/crowsnest/commit/feb54ee7c67f3849bbe9808cca4bcf8c1cb719df))
+* **chart:** never lose saved plans the Chart room could not read ([4ed0bc1](https://github.com/SatanshuMishra/crowsnest/commit/4ed0bc1de3cd0aec26f3ea234d04bb1931330bea))
+* **chart:** say where cap layouts come from in the map picker ([04ad233](https://github.com/SatanshuMishra/crowsnest/commit/04ad23337e976fa23aab2f6528e224b6a1b9c419))
+* **intro:** keep the ship ranges title to three words ([512cb5d](https://github.com/SatanshuMishra/crowsnest/commit/512cb5d2a7743de14e7f67d6d068e16f4a22fbe8))
+
 ## [1.3.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.2.0...v1.3.0) (2026-12-04)
 
 

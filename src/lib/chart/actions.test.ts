@@ -590,7 +590,7 @@ describe("plan and group actions", () => {
     const { store, actions, effects } = await bench({ ...library, groups });
     actions.deleteGroup("g1");
     expect(store.library.groups).toHaveLength(1);
-    expect(effects.toast).toHaveBeenCalledWith({ title: "Keep one group", body: "Plans need a group to live in.", tone: "error" });
+    expect(effects.toast).toHaveBeenCalledWith({ title: "Keep one group", body: "New plans go into a group, so the list always keeps one.", tone: "error" });
   });
 
   it("moves the plans of a deleted group to the first group left", async () => {

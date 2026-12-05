@@ -631,7 +631,7 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
     const group = store.library.groups.find((entry) => entry.id === groupId);
     if (!group) return;
     if (store.library.groups.length === 1) {
-      effects.toast({ title: "Keep one group", body: "Plans need a group to live in.", tone: "error" });
+      effects.toast({ title: "Keep one group", body: "New plans go into a group, so the list always keeps one.", tone: "error" });
       return;
     }
     store.change((library) => {

@@ -92,7 +92,8 @@
     gap: var(--space-2);
   }
 
-  .inspector-panel :global(.heading-row) {
+  .inspector-panel :global(.heading-row),
+  .inspector-panel :global(.turn-row) {
     display: flex;
     align-items: center;
     gap: var(--space-1);

@@ -48,6 +48,8 @@ export type ChartIconName =
   | "share"
   | "keyboard"
   | "more"
+  | "turn"
+  | "mirror"
   | "swap"
   | "heading"
   | "label"

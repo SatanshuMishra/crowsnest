@@ -1,14 +1,26 @@
 <script lang="ts">
-  import { copySelection, deleteSelection, duplicateSelection, patchShips, toggleRing } from "../../lib/chart/actions";
+  import {
+    copySelection,
+    deleteSelection,
+    duplicateSelection,
+    mirrorSelection,
+    patchShips,
+    rotateSelection,
+    toggleRing,
+  } from "../../lib/chart/actions";
   import { RANGE_KINDS } from "../../lib/chart/catalog.svelte";
+  import { TURN_STEP } from "../../lib/chart/keys";
   import { selectionSummary } from "../../lib/chart/panels";
+  import { shipSizeOf } from "../../lib/chart/render";
   import { chart } from "../../lib/chart/store.svelte";
   import type { PlanElement, ShipElement, ShipState, Side } from "../../lib/chart/types";
   import Button from "../ui/Button.svelte";
   import ChartIcon from "./ChartIcon.svelte";
+  import ChartIconButton from "./ChartIconButton.svelte";
   import ChartSwitch from "./ChartSwitch.svelte";
   import ChoiceGroup, { type ChoiceOption } from "./ChoiceGroup.svelte";
   import InspectorField from "./InspectorField.svelte";
+  import ShipSizeField from "./ShipSizeField.svelte";
 
   interface Props {
     list: readonly PlanElement[];
@@ -63,6 +75,23 @@
     <InspectorField label="Side">
       {#snippet children()}
         <ChoiceGroup label="Side" options={SIDES} value={shared((ship) => ship.side)} onchange={(side) => patchShips(ids, { side })} />
+      {/snippet}
+    </InspectorField>
+    <ShipSizeField value={shared(shipSizeOf)} onchange={(size) => patchShips(ids, { size })} />
+    <InspectorField label="Turn group">
+      {#snippet children(field)}
+        <div class="turn-row" role="group" aria-labelledby={field.label}>
+          <ChartIconButton small icon="undo" label="Turn left 15°" hint="[" onclick={() => rotateSelection(-TURN_STEP)} />
+          <ChartIconButton small icon="redo" label="Turn right 15°" hint="]" onclick={() => rotateSelection(TURN_STEP)} />
+        </div>
+      {/snippet}
+    </InspectorField>
+    <InspectorField label="Mirror copy" note="The copy lands on the other half of the map.">
+      {#snippet children(field)}
+        <div class="actions-row" role="group" aria-labelledby={field.label} aria-describedby={field.described}>
+          <Button size="sm" onclick={() => mirrorSelection("topBottom")}>Top to bottom</Button>
+          <Button size="sm" onclick={() => mirrorSelection("leftRight")}>Left to right</Button>
+        </div>
       {/snippet}
     </InspectorField>
     {#if ranges.length}

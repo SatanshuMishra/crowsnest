@@ -11,6 +11,7 @@
     setupToast,
     type SetupOutcome,
   } from "./lib/intro";
+  import { keepOutsideDrops } from "./lib/drops";
   import { app } from "./lib/state.svelte";
   import { toasts } from "./lib/toast.svelte";
   import type { Settings as SettingsValues } from "./lib/types";
@@ -31,6 +32,7 @@
       app.systemDark = event.matches;
     };
     darkQuery.addEventListener("change", onSchemeChange);
+    const releaseDrops = keepOutsideDrops(window);
     let unlisten: (() => void) | undefined;
     app
       .start()
@@ -42,6 +44,7 @@
       });
     return () => {
       darkQuery.removeEventListener("change", onSchemeChange);
+      releaseDrops();
       unlisten?.();
     };
   });

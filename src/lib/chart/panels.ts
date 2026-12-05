@@ -13,7 +13,14 @@ import {
   travelSeconds,
 } from "./geometry";
 import { CLASSES } from "./hulls";
-import { planOrder, type ChartPanels, type DrawTool, type LayerName, type SaveState } from "./store.svelte";
+import {
+  planOrder,
+  topLevelPlans,
+  type ChartPanels,
+  type DrawTool,
+  type LayerName,
+  type SaveState,
+} from "./store.svelte";
 import type {
   ChartMap,
   ChartShip,
@@ -340,6 +347,21 @@ export function libraryView(library: Library, query: string, mapNameOf: MapNameO
   });
 }
 
+export function topLevelView(library: Library, query: string, mapNameOf: MapNameOf): Plan[] {
+  return topLevelPlans(library).filter((plan) => planMatches(plan, mapNameOf(plan.mapId), query));
+}
+
+export interface DropSpot {
+  groupId: string | null;
+  beforeId: string | null;
+}
+
+export function planDrop(library: Library, planId: string, spot: DropSpot): DropSpot | null {
+  if (spot.groupId !== null) return spot.beforeId === planId ? null : spot;
+  const grouped = library.groups.some((group) => group.planIds.includes(planId));
+  return grouped ? { groupId: null, beforeId: null } : null;
+}
+
 export function plansOnMap(library: Library, mapId: string): Plan[] {
   return planOrder(library).flatMap((id) => {
     const plan = library.plans[id];
@@ -371,6 +393,8 @@ export type MenuPlacement = "below" | "above";
 
 export const MENU_MARGIN = 8;
 export const MENU_GAP = 6;
+
+export const pointRect = (x: number, y: number): Rect => ({ left: x, top: y, right: x, bottom: y });
 
 export function placeMenu(anchor: Rect, size: Size, viewport: Size, placement: MenuPlacement): { left: number; top: number } {
   const below = anchor.bottom + MENU_GAP;

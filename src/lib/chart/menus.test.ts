@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChartActions, type ActionEffects } from "./actions";
 import { ChartCatalogStore } from "./catalog.svelte";
 import { createMenus, type MenuBoard, type MenuContext } from "./menus";
+import { MAX_ITEMS } from "./radial";
 import { overlays } from "./overlays.svelte";
 import { ChartStore } from "./store.svelte";
 import type { ArrowElement, ChartCatalog, ChartShip, Library, MarkerElement, PlanElement, ShipElement, TextElement } from "./types";
@@ -107,10 +108,9 @@ async function bench(elements: PlanElement[] = []) {
   const board = {
     fit: vi.fn<MenuBoard["fit"]>(),
     startRouteFrom: vi.fn<MenuBoard["startRouteFrom"]>(),
-    startRulerAt: vi.fn<MenuBoard["startRulerAt"]>(),
   };
   const menus = createMenus({ store, actions, board, overlays });
-  return { store, board, menus };
+  return { store, board, menus, actions };
 }
 
 const at = (id: string | null): MenuContext => ({ id, world: [12, 14], clientX: 300, clientY: 200 });
@@ -173,12 +173,12 @@ describe("the board menu", () => {
     expect(store.selected).toEqual([expect.objectContaining({ kind: "marker", at: [12, 14], icon: "smoke", color: "violet" })]);
   });
 
-  it("starts a ruler at the click and fits the map through the board", async () => {
-    const { board, menus } = await bench();
+  it("arms the ruler so the next click picks its start, and fits the map through the board", async () => {
+    const { store, board, menus } = await bench();
     const items = menus.menuFor(at(null)).items;
     item(items, "Ruler").run?.();
     item(items, "View", "Fit map").run?.();
-    expect(board.startRulerAt).toHaveBeenCalledWith([12, 14]);
+    expect(store.ui.tool).toBe("ruler");
     expect(board.fit).toHaveBeenCalledOnce();
   });
 
@@ -341,7 +341,7 @@ describe("the multi-selection menu", () => {
     store.setUi({ selection: ["s1", "s2"] });
     const ships = menus.menuFor(at("s1"));
     expect(ships.title).toBe("2 selected");
-    expect(labels(ships.items)).toEqual(["Ranges", "Heading", "Status", "Delete", "Duplicate", "Copy", "Deselect"]);
+    expect(labels(ships.items)).toEqual(["Ranges", "Heading", "Status", "Delete", "Turn", "Edit", "Deselect"]);
     store.setUi({ selection: ["s1", "a1"] });
     expect(labels(menus.menuFor(at("a1")).items)).toEqual([
       "Ranges",
@@ -349,12 +349,59 @@ describe("the multi-selection menu", () => {
       "Status",
       "Colour",
       "Delete",
-      "Duplicate",
-      "Copy",
+      "Turn",
+      "Edit",
       "Deselect",
     ]);
     item(menus.menuFor(at("a1")).items, "Deselect").run?.();
     expect(store.ui.selection).toEqual([]);
+  });
+
+  it("turns the group by signed degrees and keeps the ring open", async () => {
+    const { store, menus, actions } = await bench([ship("s1"), ship("s2")]);
+    const rotate = vi.spyOn(actions, "rotateSelection").mockImplementation(() => true);
+    store.setUi({ selection: ["s1", "s2"] });
+    const turn = item(menus.menuFor(at("s1")).items, "Turn");
+    expect(turn.children?.every((step) => step.keep)).toBe(true);
+    expect(turn.children?.length).toBeLessThanOrEqual(MAX_ITEMS);
+    const expected: [string, number][] = [
+      ["Left 90°", -90],
+      ["Left 45°", -45],
+      ["Left 15°", -15],
+      ["Right 15°", 15],
+      ["Right 45°", 45],
+      ["Right 90°", 90],
+      ["Half turn", 180],
+    ];
+    for (const [label, degrees] of expected) {
+      item(turn.children, label).run?.();
+      expect(rotate).toHaveBeenLastCalledWith(degrees);
+    }
+    rotate.mockRestore();
+  });
+
+  it("offers no turn without a ship", async () => {
+    const { store, menus } = await bench([arrow("a1"), arrow("a2")]);
+    store.setUi({ selection: ["a1", "a2"] });
+    expect(labels(menus.menuFor(at("a1")).items)).toEqual(["Colour", "Delete", "Edit", "Deselect"]);
+  });
+
+  it("edits the selection from one ring: duplicate, mirror both ways and copy", async () => {
+    const { store, menus, actions } = await bench([ship("s1"), ship("s2")]);
+    store.setUi({ selection: ["s1", "s2"] });
+    const edit = item(menus.menuFor(at("s1")).items, "Edit");
+    expect(edit.children?.length).toBeLessThanOrEqual(MAX_ITEMS);
+    const mirror = vi.spyOn(actions, "mirrorSelection").mockImplementation(() => true);
+    item(edit.children, "Mirror top–bottom").run?.();
+    expect(mirror).toHaveBeenLastCalledWith("topBottom");
+    item(edit.children, "Mirror left–right").run?.();
+    expect(mirror).toHaveBeenLastCalledWith("leftRight");
+    mirror.mockRestore();
+    item(edit.children, "Copy").run?.();
+    expect(store.ui.clipboard).toHaveLength(2);
+    store.setUi({ selection: ["s1", "s2"] });
+    item(menus.menuFor(at("s1")).items, "Edit", "Duplicate").run?.();
+    expect(store.elements).toHaveLength(4);
   });
 
   it("toggles a ring on every selected ship that has the range and counts the rest as done", async () => {

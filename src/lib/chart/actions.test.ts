@@ -166,7 +166,7 @@ afterEach(() => {
 });
 
 describe("addFleet", () => {
-  it("lines up seven ships around the team anchor, destroyers ahead and battleships behind, facing the centre", async () => {
+  it("lines up seven ships around the team anchor, destroyers ahead and battleships behind, facing right", async () => {
     const { store, actions } = await bench();
     actions.addFleet("ally");
     const fleet = store.selected;
@@ -193,8 +193,8 @@ describe("addFleet", () => {
     const { store, actions } = await bench();
     actions.addFleet("enemy");
     const [lead] = shipsOf(store.selected);
-    expect(lead).toMatchObject({ side: "enemy", cls: "dd", heading: 270 });
-    expect(lead?.x).toBeCloseTo(28.44, 6);
+    expect(lead).toMatchObject({ side: "enemy", cls: "dd", heading: 90 });
+    expect(lead?.x).toBeCloseTo(31.56, 6);
   });
 
   it("falls back to the corners of the map when the mode has no team caps", async () => {
@@ -202,9 +202,15 @@ describe("addFleet", () => {
     store.openPlan("plan-b");
     actions.addFleet("ally");
     const cruiser = shipsOf(store.selected).find((ship) => ship.cls === "ca");
-    const offset = 1.69 * Math.SQRT1_2;
-    expect([cruiser?.x, cruiser?.y]).toEqual([expect.closeTo(10 + offset, 6), expect.closeTo(10 - offset, 6)]);
-    expect(cruiser?.heading).toBe(135);
+    expect([cruiser?.x, cruiser?.y]).toEqual([expect.closeTo(10, 6), expect.closeTo(10 - 1.69, 6)]);
+    expect(cruiser?.heading).toBe(90);
+  });
+
+  it("gives a new fleet the default ship size", async () => {
+    const { store, actions } = await bench();
+    store.setUi({ draft: { ...store.ui.draft, size: 7 } });
+    actions.addFleet("ally");
+    expect(shipsOf(store.selected).map((ship) => ship.size)).toEqual(Array.from({ length: 7 }, () => 7));
   });
 });
 
@@ -266,7 +272,88 @@ describe("selection actions", () => {
     });
     store.setUi({ selection: ["s1"] });
     expect(actions.rotateSelection(20)).toBe(true);
-    expect(store.elementById("s1")).toMatchObject({ heading: 10 });
+    expect(store.elementById("s1")).toMatchObject({ x: 1, y: 1, heading: 10 });
+  });
+
+  it("turns a selected group around its centre so the formation keeps its shape", async () => {
+    const library = savedLibrary();
+    const ships = [shipAt("s1", 10, 10, { heading: 90 }), shipAt("s2", 14, 10, { heading: 90 })];
+    const { store, actions } = await bench({
+      ...library,
+      pages: { ...library.pages, p1: { id: "p1", name: "Spawn", clock: "20:00", elements: ships, ink: [] } },
+    });
+    store.setUi({ selection: ["s1", "s2"] });
+    expect(actions.rotateSelection(90)).toBe(true);
+    const turned = shipsOf(store.elements).map((ship) => [ship.x, ship.y, ship.heading]);
+    expect(turned).toEqual([
+      [expect.closeTo(12, 6), expect.closeTo(8, 6), 180],
+      [expect.closeTo(12, 6), expect.closeTo(12, 6), 180],
+    ]);
+  });
+
+  it("does not turn a selection without ships", async () => {
+    const { store, actions } = await bench();
+    store.setUi({ selection: ["a1"] });
+    expect(actions.rotateSelection(15)).toBe(false);
+    expect(store.elementById("a1")).toMatchObject({ a: [2, 2], b: [6, 2] });
+  });
+});
+
+describe("mirror copies", () => {
+  it("adds a top-to-bottom mirror of the selection on the other half of the map and selects it", async () => {
+    const { store, actions, effects } = await bench();
+    store.setUi({ selection: ["s1", "r1"] });
+    expect(actions.mirrorSelection("topBottom")).toBe(true);
+    const copies = store.selected;
+    const [ship] = shipsOf(copies);
+    const copy = copies.find((element): element is RouteElement => element.kind === "route");
+    expect(copies.map((element) => element.id)).not.toContain("s1");
+    expect(ship).toMatchObject({ x: 10, y: 30, heading: 180 });
+    expect(copy).toMatchObject({ points: [[10, 30], [15, 25]], shipId: ship?.id });
+    expect(store.elementById("s1")).toMatchObject({ x: 10, y: 10 });
+    expect(effects.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Mirrored copy added" }));
+  });
+
+  it("turns a ship heading down and right into one heading up and right", async () => {
+    const library = savedLibrary();
+    const { store, actions } = await bench({
+      ...library,
+      pages: {
+        ...library.pages,
+        p1: { id: "p1", name: "Spawn", clock: "20:00", elements: [shipAt("s1", 6, 8, { heading: 135 })], ink: [] },
+      },
+    });
+    store.setUi({ selection: ["s1"] });
+    actions.mirrorSelection("topBottom");
+    expect(shipsOf(store.selected)[0]).toMatchObject({ x: 6, y: 32, heading: 45 });
+    store.setUi({ selection: ["s1"] });
+    actions.mirrorSelection("leftRight");
+    expect(shipsOf(store.selected)[0]).toMatchObject({ x: 34, y: 8, heading: 225 });
+  });
+
+  it("does nothing with an empty selection", async () => {
+    const { store, actions } = await bench();
+    store.setUi({ selection: [] });
+    expect(actions.mirrorSelection("leftRight")).toBe(false);
+  });
+});
+
+describe("ship size", () => {
+  it("sizes every ship on every page of the plan and makes it the default for new ships", async () => {
+    const { store, actions, effects } = await bench();
+    actions.sizeAllShips(8);
+    const sizes = ["p1", "p2"].flatMap((id) => shipsOf(store.library.pages[id]?.elements ?? []).map((ship) => ship.size));
+    expect(sizes).toEqual([8, 8]);
+    expect(store.ui.draft.size).toBe(8);
+    expect(effects.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Every ship is now size 8" }));
+    store.undo();
+    expect(shipsOf(store.elements)[0]?.size).toBeUndefined();
+  });
+
+  it("keeps the size within the scale", async () => {
+    const { store, actions } = await bench();
+    actions.sizeAllShips(40);
+    expect(store.ui.draft.size).toBe(10);
   });
 });
 
@@ -474,13 +561,36 @@ describe("plan and group actions", () => {
     expect(store.library.groups[1]?.collapsed).toBe(false);
   });
 
+  it("takes a plan out of every group to the top level, and leaves a top-level plan where it is", async () => {
+    const { store, actions } = await bench();
+    actions.movePlan("plan-a", null);
+    expect(store.library.groups.map((group) => group.planIds)).toEqual([[], ["plan-b"]]);
+    expect(store.library.plans["plan-a"]).toBeDefined();
+    expect(store.past).toHaveLength(1);
+    actions.movePlan("plan-a", null);
+    expect(store.past).toHaveLength(1);
+  });
+
+  it("moves a top-level plan into a group", async () => {
+    const library = savedLibrary();
+    const { store, actions } = await bench({
+      ...library,
+      groups: [
+        { id: "g1", name: "Clan", collapsed: false, planIds: [] },
+        { id: "g2", name: "Scrims", collapsed: true, planIds: ["plan-b"] },
+      ],
+    });
+    actions.movePlan("plan-a", "g2", "plan-b");
+    expect(store.library.groups.map((group) => group.planIds)).toEqual([[], ["plan-a", "plan-b"]]);
+  });
+
   it("refuses to delete the last group", async () => {
     const library = savedLibrary();
     const groups = [{ id: "g1", name: "Clan", collapsed: false, planIds: ["plan-a", "plan-b"] }];
     const { store, actions, effects } = await bench({ ...library, groups });
     actions.deleteGroup("g1");
     expect(store.library.groups).toHaveLength(1);
-    expect(effects.toast).toHaveBeenCalledWith({ title: "Keep one group", body: "Plans need a group to live in.", tone: "error" });
+    expect(effects.toast).toHaveBeenCalledWith({ title: "Keep one group", body: "New plans go into a group, so the list always keeps one.", tone: "error" });
   });
 
   it("moves the plans of a deleted group to the first group left", async () => {

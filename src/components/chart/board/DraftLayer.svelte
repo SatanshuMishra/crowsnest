@@ -1,7 +1,7 @@
 <svelte:options namespace="svg" />
 
 <script lang="ts">
-  import { polylinePath, SHIP_PX } from "../../../lib/chart/render";
+  import { labelSpotBelow, polylinePath, shipPx } from "../../../lib/chart/render";
   import type { DraftModel } from "../../../lib/chart/tools.svelte";
   import HullMark from "../HullMark.svelte";
   import BoardLabel from "./BoardLabel.svelte";
@@ -70,10 +70,10 @@
     <Pinned at={draft.ghost.at} {k}>
       <g class="ghost">
         <g transform="rotate({draft.ghost.heading})">
-          <HullMark cls={draft.ghost.cls} side={draft.ghost.side} size={SHIP_PX} />
+          <HullMark cls={draft.ghost.cls} side={draft.ghost.side} size={shipPx(draft.ghost.size)} />
         </g>
         {#if draft.ghost.name}
-          <LabelText text={draft.ghost.name} size={11.5} y={24} />
+          <LabelText text={draft.ghost.name} size={11.5} y={labelSpotBelow(shipPx(draft.ghost.size) / 2).y + 3} />
         {/if}
       </g>
     </Pinned>

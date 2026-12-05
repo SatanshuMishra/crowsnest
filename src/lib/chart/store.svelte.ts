@@ -24,6 +24,7 @@ import {
   type Guard,
 } from "./elements";
 import { uid } from "./geometry";
+import { DEFAULT_SHIP_SIZE, isShipSize } from "./render";
 import {
   LIBRARY_VERSION,
   type ChartMap,
@@ -72,6 +73,7 @@ export interface ShipDraft {
   cls: ShipClass;
   shipId: string | null;
   oneShot: boolean;
+  size: number;
 }
 
 export interface DrawStyle {
@@ -141,7 +143,7 @@ export interface ChangeOptions {
 
 export type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
 
-export const DEFAULT_DRAFT: ShipDraft = { side: "ally", cls: "dd", shipId: null, oneShot: false };
+export const DEFAULT_DRAFT: ShipDraft = { side: "ally", cls: "dd", shipId: null, oneShot: false, size: DEFAULT_SHIP_SIZE };
 
 export const DEFAULT_STYLE: DrawStyle = {
   color: "ink",
@@ -197,10 +199,16 @@ export function emptyLibrary(): Library {
   };
 }
 
+export function topLevelPlans(library: Library): Plan[] {
+  const grouped = new Set(library.groups.flatMap((group) => group.planIds));
+  return Object.values(library.plans)
+    .filter((plan) => !grouped.has(plan.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function planOrder(library: Library): string[] {
   const grouped = [...new Set(library.groups.flatMap((group) => group.planIds))].filter((id) => id in library.plans);
-  const placed = new Set(grouped);
-  return [...grouped, ...Object.keys(library.plans).filter((id) => !placed.has(id))];
+  return [...grouped, ...topLevelPlans(library).map((plan) => plan.id)];
 }
 
 export function withPlanFirstInGroup(library: Library, planId: string, groupId: string | null | undefined): Library {
@@ -335,6 +343,7 @@ const DRAFT_FIELDS: FieldGuards<ShipDraft> = {
   cls: isShipClass,
   shipId: isNullableString,
   oneShot: isBoolean,
+  size: isShipSize,
 };
 
 function readFields<T extends object>(defaults: T, guards: FieldGuards<T>, value: unknown): T {

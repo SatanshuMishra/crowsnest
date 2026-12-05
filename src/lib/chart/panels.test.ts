@@ -10,7 +10,9 @@ import {
   pageSummary,
   panelsForTier,
   placeMenu,
+  planDrop,
   plansOnMap,
+  pointRect,
   polygonArea,
   radiusFrom,
   readout,
@@ -19,6 +21,7 @@ import {
   selectionSummary,
   shiftedBefore,
   shipHeading,
+  topLevelView,
   zoomPercent,
 } from "./panels";
 import type {
@@ -328,6 +331,38 @@ describe("library view", () => {
     expect(libraryView(library(), "nothing here", mapName)).toEqual([]);
   });
 
+  it("lists the plans no group holds by name, searches them like the rest and keeps them last", () => {
+    const base = library();
+    const loose: Library = {
+      ...base,
+      plans: {
+        ...base.plans,
+        z: plan("z", "Zigzag", "52_Britain"),
+        d: plan("d", "Defend", "38_Canada"),
+        e: plan("e", "Anchor", "38_Canada"),
+      },
+    };
+    const named = (query: string) => topLevelView(loose, query, mapName).map((item) => item.id);
+    expect(ids(libraryView(loose, "", mapName))).toEqual(ids(libraryView(base, "", mapName)));
+    expect(named("")).toEqual(["e", "d", "z"]);
+    expect(named("zig")).toEqual(["z"]);
+    expect(named("shat")).toEqual(["e", "d"]);
+    expect(topLevelView(base, "", mapName)).toEqual([]);
+    expect(plansOnMap(loose, "38_Canada").map((item) => item.id)).toEqual(["b", "c", "e", "d"]);
+  });
+
+  it("works out what dropping a dragged plan does", () => {
+    const base = library();
+    const loose: Library = { ...base, plans: { ...base.plans, z: plan("z", "Zigzag", "52_Britain") } };
+    const top = { groupId: null, beforeId: null };
+    expect(planDrop(loose, "a", { groupId: "g2", beforeId: "c" })).toEqual({ groupId: "g2", beforeId: "c" });
+    expect(planDrop(loose, "a", { groupId: "g3", beforeId: null })).toEqual({ groupId: "g3", beforeId: null });
+    expect(planDrop(loose, "a", { groupId: "g1", beforeId: "a" })).toBeNull();
+    expect(planDrop(loose, "a", { groupId: null, beforeId: "z" })).toEqual(top);
+    expect(planDrop(loose, "z", top)).toBeNull();
+    expect(planDrop(loose, "z", { groupId: "g2", beforeId: null })).toEqual({ groupId: "g2", beforeId: null });
+  });
+
   it("finds the plans made for a map in library order", () => {
     expect(plansOnMap(library(), "38_Canada").map((item) => item.id)).toEqual(["b", "c"]);
   });
@@ -354,6 +389,11 @@ describe("menu placement", () => {
   it("flips to the side with room", () => {
     expect(placeMenu({ ...anchor, top: 500, bottom: 532 }, size, viewport, "below").top).toBe(344);
     expect(placeMenu({ ...anchor, top: 40, bottom: 72 }, size, viewport, "above").top).toBe(78);
+  });
+
+  it("opens a context menu at the pointer, turning back from the window edges", () => {
+    expect(placeMenu(pointRect(300, 200), size, viewport, "below")).toEqual({ left: 300, top: 206 });
+    expect(placeMenu(pointRect(900, 560), size, viewport, "below")).toEqual({ left: 792, top: 404 });
   });
 
   it("stays inside the window", () => {

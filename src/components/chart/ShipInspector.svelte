@@ -6,6 +6,7 @@
   import { CLASSES } from "../../lib/chart/hulls";
   import { overlays } from "../../lib/chart/overlays.svelte";
   import { headingFrom, shipHeading } from "../../lib/chart/panels";
+  import { shipSizeOf } from "../../lib/chart/render";
   import { chart } from "../../lib/chart/store.svelte";
   import type { ShipBuild, ShipClass, ShipElement, ShipState, Side } from "../../lib/chart/types";
   import ChartIcon from "./ChartIcon.svelte";
@@ -14,6 +15,7 @@
   import ChoiceGroup, { type ChoiceOption } from "./ChoiceGroup.svelte";
   import ClassGlyph from "./ClassGlyph.svelte";
   import InspectorField from "./InspectorField.svelte";
+  import ShipSizeField from "./ShipSizeField.svelte";
 
   interface Props {
     ship: ShipElement;
@@ -148,6 +150,7 @@
       </div>
     {/snippet}
   </InspectorField>
+  <ShipSizeField value={shipSizeOf(ship)} onchange={(size) => patchShips([ship.id], { size })} />
 </section>
 
 <section class="inspector-section">

@@ -44,17 +44,32 @@ export type PlanTone = ColorKey | InkColorKey | Side;
 
 export const DASHES: Readonly<Record<DashKey, string>> = { solid: "", dashed: "9 7", dotted: "0.5 7" };
 export const FONT_PX: Readonly<Record<TextSize, number>> = { sm: 12, md: 14, lg: 18 };
-export const SHIP_PX = 20;
-export const ONION_SHIP_PX = 17;
+export const SHIP_SIZE_MIN = 1;
+export const SHIP_SIZE_MAX = 10;
+export const DEFAULT_SHIP_SIZE = 5;
+export const DEFAULT_HEADING = 90;
+const SHIP_PX_PER_SIZE = 4;
+const ONION_SCALE = 0.85;
+const HIT_PER_PX = 0.65;
+const RING_PER_PX = 0.725;
 export const HALO_SPREAD = 3.2;
-export const LABEL_GAP_PX = 21;
 export const ROTATE_REACH_PX = 34;
+export const GROUP_TURN_REACH_PX = 30;
 export const SNAP_REACH_PX = 14;
 export const ERASER_PX = 9;
 export const MARKER_PX = 13;
 export const LASER_HOLD_MS = 1200;
 export const LASER_FADE_MS = 500;
 export const RING_LABEL_ANGLES: readonly number[] = [-90, -62, -118, -34, -146, 90, 62, 118];
+
+export const clampShipSize = (size: number): number => Math.round(clamp(size, SHIP_SIZE_MIN, SHIP_SIZE_MAX));
+export const isShipSize = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= SHIP_SIZE_MIN && value <= SHIP_SIZE_MAX;
+export const shipSizeOf = (ship: { size?: number }): number => clampShipSize(ship.size ?? DEFAULT_SHIP_SIZE);
+export const shipPx = (size: number): number => SHIP_PX_PER_SIZE * (clampShipSize(size) + 1);
+export const onionShipPx = (size: number): number => shipPx(size) * ONION_SCALE;
+export const shipHitRadius = (size: number): number => shipPx(size) * HIT_PER_PX;
+export const shipRingRadius = (size: number): number => shipPx(size) * RING_PER_PX;
 
 export const colorVar = (key: PlanTone): string => (key === "laser" ? "var(--laser)" : `var(--plan-${key})`);
 
@@ -141,7 +156,7 @@ export interface LabelSpot {
   anchor: LabelAnchor;
 }
 
-export const DEFAULT_LABEL_SPOT: LabelSpot = { x: 0, y: LABEL_GAP_PX, anchor: "middle" };
+export const labelSpotBelow = (half: number): LabelSpot => ({ x: 0, y: half + 11, anchor: "middle" });
 
 type Box = readonly [number, number, number, number];
 
@@ -160,12 +175,12 @@ function obstacleBox(element: TextElement | MarkerElement, k: number): Box {
   return [x * k - 4, y * k - size * 0.75, textWidth(element.text, size) + 8, size * 1.5];
 }
 
-function labelOptions(sx: number, sy: number, width: number): LabelOption[] {
+function labelOptions(sx: number, sy: number, width: number, half: number): LabelOption[] {
   return [
-    { spot: { x: 0, y: LABEL_GAP_PX, anchor: "middle" }, box: [sx - width / 2, sy + 11, width, 14] },
-    { spot: { x: 0, y: -16, anchor: "middle" }, box: [sx - width / 2, sy - 26, width, 14] },
-    { spot: { x: 13, y: 4, anchor: "start" }, box: [sx + 12, sy - 7, width, 14] },
-    { spot: { x: -13, y: 4, anchor: "end" }, box: [sx - 12 - width, sy - 7, width, 14] },
+    { spot: labelSpotBelow(half), box: [sx - width / 2, sy + half + 1, width, 14] },
+    { spot: { x: 0, y: -(half + 6), anchor: "middle" }, box: [sx - width / 2, sy - half - 16, width, 14] },
+    { spot: { x: half + 3, y: 4, anchor: "start" }, box: [sx + half + 2, sy - 7, width, 14] },
+    { spot: { x: -(half + 3), y: 4, anchor: "end" }, box: [sx - half - 2 - width, sy - 7, width, 14] },
   ];
 }
 
@@ -184,9 +199,11 @@ export function placeShipLabels(placement: LabelPlacement): Map<string, LabelSpo
     const pose = poses?.get(ship.id);
     return pose ? [pose.x, pose.y] : [ship.x, ship.y];
   };
+  const halfOf = (ship: ShipElement): number => shipPx(shipSizeOf(ship)) / 2;
   const marks = ships.map((ship): Box => {
     const [x, y] = at(ship);
-    return [x * k - 10, y * k - 10, 20, 20];
+    const half = halfOf(ship);
+    return [x * k - half, y * k - half, half * 2, half * 2];
   });
   const order = [...ships].sort(
     (a, b) => Number(selected.has(b.id)) - Number(selected.has(a.id)) || (a.side === "ally" ? -1 : 1),
@@ -196,7 +213,7 @@ export function placeShipLabels(placement: LabelPlacement): Map<string, LabelSpo
     const caption = captionOf(ship);
     if (!caption) return state;
     const [x, y] = at(ship);
-    const options = labelOptions(x * k, y * k, caption.length * 6.4 + 6);
+    const options = labelOptions(x * k, y * k, caption.length * 6.4 + 6, halfOf(ship));
     const free = options.find((option) => !state.taken.some((box) => overlaps(option.box, box)));
     const fallback = selected.has(ship.id) ? (options[0]?.spot ?? null) : null;
     return {
@@ -289,7 +306,7 @@ export function ofKind<K extends PlanElement["kind"]>(list: readonly PlanElement
   return list.filter((element): element is ElementOfKind<K> => element.kind === kind);
 }
 
-export type HandleType = "a" | "b" | "bend" | "point" | "insert" | "radius" | "rotate";
+export type HandleType = "a" | "b" | "bend" | "point" | "insert" | "radius" | "rotate" | "turn";
 
 export interface HandleRef {
   id: string;
@@ -301,7 +318,7 @@ export interface HandleSpot extends HandleRef {
   at: Point;
 }
 
-const HANDLE_TYPES: ReadonlySet<string> = new Set<HandleType>(["a", "b", "bend", "point", "insert", "radius", "rotate"]);
+const HANDLE_TYPES: ReadonlySet<string> = new Set<HandleType>(["a", "b", "bend", "point", "insert", "radius", "rotate", "turn"]);
 
 const isHandleType = (value: string): value is HandleType => HANDLE_TYPES.has(value);
 
@@ -520,6 +537,5 @@ export const blendView = (from: BoardView, to: BoardView, eased: number): BoardV
   k: from.k + (to.k - from.k) * eased,
 });
 
-export const headingToward = (point: Point, target: Point): number => (Math.round(bearing(point, target) / 15) * 15) % 360;
 
 export const clampToSquare = (point: Point, size: number): Point => [clamp(point[0], 0, size), clamp(point[1], 0, size)];

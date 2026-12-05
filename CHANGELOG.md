@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.5.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.4.0...v1.5.0) (2026-12-05)
+
+
+### Features
+
+* **chart:** drag plans in and out of groups and open row menus on right-click ([b522370](https://github.com/SatanshuMishra/crowsnest/commit/b522370ffe4b86d5231e020aa05e7175cd863a9f))
+* **chart:** size ships, face them right, turn and mirror selections ([ce1dfe3](https://github.com/SatanshuMishra/crowsnest/commit/ce1dfe3f96383bc2cbe6f6f5bfa414aaec57ce54))
+* **chart:** size, turn and mirror ships and tidy the plan list ([706ab60](https://github.com/SatanshuMishra/crowsnest/commit/706ab60faaeb59cb0a4020b171e40dc109a8e1d2))
+* **chart:** size, turn and mirror ships from the inspector ([e4a6818](https://github.com/SatanshuMishra/crowsnest/commit/e4a6818e6a10d0295406b3cc53ebb42394648ab3))
+* **chart:** turn a selected group from a handle on the board ([0bd6d01](https://github.com/SatanshuMishra/crowsnest/commit/0bd6d01d0db5520ddab04f2980491538ae185a89))
+* **chart:** turn and mirror a selection from the radial menu ([8fa849c](https://github.com/SatanshuMishra/crowsnest/commit/8fa849ca0cea891d56c61b4e4cf78e32d1e5ee1d))
+* **intro:** announce the Chart room tuning on the What's new card ([edd1bfd](https://github.com/SatanshuMishra/crowsnest/commit/edd1bfdf2da0b1836accb9ec457f0375564f5c9e))
+
+
+### Bug Fixes
+
+* **app:** keep files and links dropped on the window from replacing the app ([88a2e02](https://github.com/SatanshuMishra/crowsnest/commit/88a2e02f5b6e3e5497dd784b437f9fe5da42aa37))
+* **chart:** explain why the last group stays now that plans can sit at the top level ([70fdb34](https://github.com/SatanshuMishra/crowsnest/commit/70fdb345f18247ca2f7ac9a257f8538c34994fac))
+
 ## [1.4.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.3.0...v1.4.0) (2026-12-05)
 
 

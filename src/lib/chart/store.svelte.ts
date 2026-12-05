@@ -199,10 +199,16 @@ export function emptyLibrary(): Library {
   };
 }
 
+export function topLevelPlans(library: Library): Plan[] {
+  const grouped = new Set(library.groups.flatMap((group) => group.planIds));
+  return Object.values(library.plans)
+    .filter((plan) => !grouped.has(plan.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function planOrder(library: Library): string[] {
   const grouped = [...new Set(library.groups.flatMap((group) => group.planIds))].filter((id) => id in library.plans);
-  const placed = new Set(grouped);
-  return [...grouped, ...Object.keys(library.plans).filter((id) => !placed.has(id))];
+  return [...grouped, ...topLevelPlans(library).map((plan) => plan.id)];
 }
 
 export function withPlanFirstInGroup(library: Library, planId: string, groupId: string | null | undefined): Library {

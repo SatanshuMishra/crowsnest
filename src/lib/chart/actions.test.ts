@@ -561,6 +561,29 @@ describe("plan and group actions", () => {
     expect(store.library.groups[1]?.collapsed).toBe(false);
   });
 
+  it("takes a plan out of every group to the top level, and leaves a top-level plan where it is", async () => {
+    const { store, actions } = await bench();
+    actions.movePlan("plan-a", null);
+    expect(store.library.groups.map((group) => group.planIds)).toEqual([[], ["plan-b"]]);
+    expect(store.library.plans["plan-a"]).toBeDefined();
+    expect(store.past).toHaveLength(1);
+    actions.movePlan("plan-a", null);
+    expect(store.past).toHaveLength(1);
+  });
+
+  it("moves a top-level plan into a group", async () => {
+    const library = savedLibrary();
+    const { store, actions } = await bench({
+      ...library,
+      groups: [
+        { id: "g1", name: "Clan", collapsed: false, planIds: [] },
+        { id: "g2", name: "Scrims", collapsed: true, planIds: ["plan-b"] },
+      ],
+    });
+    actions.movePlan("plan-a", "g2", "plan-b");
+    expect(store.library.groups.map((group) => group.planIds)).toEqual([[], ["plan-a", "plan-b"]]);
+  });
+
   it("refuses to delete the last group", async () => {
     const library = savedLibrary();
     const groups = [{ id: "g1", name: "Clan", collapsed: false, planIds: ["plan-a", "plan-b"] }];

@@ -590,8 +590,15 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
     });
   }
 
-  function movePlan(planId: string, groupId: string, beforeId: string | null = null): void {
+  function movePlan(planId: string, groupId: string | null, beforeId: string | null = null): void {
     store.change((library) => {
+      if (groupId === null) {
+        if (!library.groups.some((group) => group.planIds.includes(planId))) return library;
+        const groups = library.groups.map((group) =>
+          group.planIds.includes(planId) ? { ...group, planIds: group.planIds.filter((id) => id !== planId) } : group,
+        );
+        return { ...library, groups };
+      }
       if (!library.groups.some((group) => group.id === groupId)) return library;
       const groups = library.groups.map((group) => {
         const rest = group.planIds.filter((id) => id !== planId);

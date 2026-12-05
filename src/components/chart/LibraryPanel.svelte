@@ -12,56 +12,91 @@
   } from "../../lib/chart/actions";
   import { chrome, startRename, stopRename } from "../../lib/chart/chrome.svelte";
   import { overlays } from "../../lib/chart/overlays.svelte";
-  import { libraryView, planMeta, plansOnMap, shiftedBefore } from "../../lib/chart/panels";
+  import {
+    libraryView,
+    planDrop,
+    planMeta,
+    plansOnMap,
+    pointRect,
+    shiftedBefore,
+    topLevelView,
+    type DropSpot,
+    type Rect,
+  } from "../../lib/chart/panels";
   import { chart } from "../../lib/chart/store.svelte";
   import type { Plan, PlanGroup } from "../../lib/chart/types";
   import Button from "../ui/Button.svelte";
   import ChartIcon from "./ChartIcon.svelte";
   import ChartIconButton from "./ChartIconButton.svelte";
-  import MenuButton, { type MenuEntry } from "./MenuButton.svelte";
+  import MenuPopover, { type MenuEntry } from "./MenuPopover.svelte";
+
+  type RowPlace = "battle" | "tree";
+
+  interface RowMenu {
+    key: string;
+    label: string;
+    entries: readonly MenuEntry[];
+    anchor: Rect;
+    home: HTMLElement;
+    pick: (choice: string) => void;
+  }
+
+  type MenuOpener = (home: HTMLElement, anchor: Rect) => RowMenu;
 
   const PLAN_NAME_LIMIT = 60;
   const GROUP_NAME_LIMIT = 40;
   const UNKNOWN_MAP = "Unknown map";
+  const TOP_LEVEL_CHOICE = "top";
 
   const catalog = chart.catalog;
   let list: HTMLUListElement | undefined = $state();
+  let battleList: HTMLUListElement | undefined = $state();
   let dragging = $state<string | null>(null);
-  let dropBefore = $state<string | null>(null);
-  let dropInto = $state<string | null>(null);
+  let drop = $state.raw<DropSpot | null>(null);
+  let menu = $state.raw<RowMenu | null>(null);
   let cancelled = false;
+
+  const homeOf = (planId: string): PlanGroup | undefined =>
+    chart.library.groups.find((group) => group.planIds.includes(planId));
 
   const mapName = (mapId: string): string => catalog.mapById(mapId)?.name ?? UNKNOWN_MAP;
   const query = $derived(chart.ui.query);
   const groups = $derived(libraryView(chart.library, query, mapName));
+  const topLevel = $derived(topLevelView(chart.library, query, mapName));
   const battle = $derived(chart.ui.battle);
   const battlePlans = $derived(battle ? plansOnMap(chart.library, battle.mapId) : []);
+  const leaving = $derived(dragging !== null && homeOf(dragging) !== undefined);
 
   function meta(plan: Plan): string {
     const map = catalog.mapById(plan.mapId);
     return planMeta(map?.name ?? UNKNOWN_MAP, catalog.modeOf(map, plan.modeId).label, plan.pageIds.length);
   }
 
-  const homeOf = (planId: string): PlanGroup | undefined =>
-    chart.library.groups.find((group) => group.planIds.includes(planId));
+  const planKey = (plan: Plan, place: RowPlace): string => `${place}:${plan.id}`;
+  const groupKey = (group: PlanGroup): string => `group:${group.id}`;
 
   function planEntries(plan: Plan): MenuEntry[] {
     const home = homeOf(plan.id);
-    const order = home?.planIds ?? [];
     const others = chart.library.groups.filter((group) => !group.planIds.includes(plan.id));
-    const moves: MenuEntry[] = others.length
+    const outOfGroup: MenuEntry[] = home ? [{ kind: "action", id: TOP_LEVEL_CHOICE, label: "Top level" }] : [];
+    const destinations: MenuEntry[] = [
+      ...outOfGroup,
+      ...others.map((group): MenuEntry => ({ kind: "action", id: `move:${group.id}`, label: group.name, icon: "folder" })),
+    ];
+    const moves: MenuEntry[] = destinations.length
+      ? [{ kind: "separator" }, { kind: "heading", label: "Move to" }, ...destinations]
+      : [];
+    const ordering: MenuEntry[] = home
       ? [
-          { kind: "separator" },
-          { kind: "heading", label: "Move to" },
-          ...others.map((group): MenuEntry => ({ kind: "action", id: `move:${group.id}`, label: group.name, icon: "folder" })),
+          { kind: "action", id: "up", label: "Move up", disabled: shiftedBefore(home.planIds, plan.id, -1) === undefined },
+          { kind: "action", id: "down", label: "Move down", disabled: shiftedBefore(home.planIds, plan.id, 1) === undefined },
         ]
       : [];
     return [
       { kind: "action", id: "rename", label: "Rename", icon: "rename" },
       { kind: "action", id: "duplicate", label: "Duplicate plan", icon: "copy" },
       { kind: "action", id: "share", label: "Share and export", icon: "share" },
-      { kind: "action", id: "up", label: "Move up", disabled: shiftedBefore(order, plan.id, -1) === undefined },
-      { kind: "action", id: "down", label: "Move down", disabled: shiftedBefore(order, plan.id, 1) === undefined },
+      ...ordering,
       ...moves,
       { kind: "separator" },
       { kind: "action", id: "delete", label: "Delete plan", icon: "trash", danger: true },
@@ -74,6 +109,15 @@
     if (home && before !== undefined) movePlan(planId, home.id, before);
   }
 
+  async function refocus(home: HTMLElement, id: string, place: RowPlace) {
+    await tick();
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    const scope = place === "tree" ? list : battleList;
+    const row = home.isConnected ? home : scope?.querySelector<HTMLElement>(`[data-home="${id}"]`);
+    row?.focus();
+  }
+
   function pickPlan(plan: Plan, choice: string) {
     if (choice === "rename") startRename(plan.id);
     if (choice === "duplicate") duplicatePlan(plan.id);
@@ -83,6 +127,7 @@
     }
     if (choice === "up") shift(plan.id, -1);
     if (choice === "down") shift(plan.id, 1);
+    if (choice === TOP_LEVEL_CHOICE) movePlan(plan.id, null);
     if (choice.startsWith("move:")) movePlan(plan.id, choice.slice("move:".length));
     if (choice === "delete") deletePlan(plan.id);
   }
@@ -99,6 +144,63 @@
     if (choice === "rename") startRename(group.id);
     if (choice === "delete") deleteGroup(group.id);
   }
+
+  const planMenu =
+    (plan: Plan, place: RowPlace): MenuOpener =>
+    (home, anchor) => ({
+      key: planKey(plan, place),
+      label: `Options for ${plan.name}`,
+      entries: planEntries(plan),
+      anchor,
+      home,
+      pick: (choice) => {
+        pickPlan(plan, choice);
+        void refocus(home, plan.id, place);
+      },
+    });
+
+  const groupMenu =
+    (group: PlanGroup): MenuOpener =>
+    (home, anchor) => ({
+      key: groupKey(group),
+      label: `Options for ${group.name}`,
+      entries: GROUP_ENTRIES,
+      anchor,
+      home,
+      pick: (choice) => pickGroup(group, choice),
+    });
+
+  const isMenuKey = (event: KeyboardEvent): boolean =>
+    event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+
+  function menuAtPointer(event: MouseEvent, home: HTMLElement | null, open: MenuOpener) {
+    if (!home) return;
+    event.preventDefault();
+    menu = open(home, pointRect(event.clientX, event.clientY));
+  }
+
+  function menuFromKeys(event: KeyboardEvent & { currentTarget: EventTarget & HTMLElement }, open: MenuOpener) {
+    if (!isMenuKey(event)) return;
+    event.preventDefault();
+    menu = open(event.currentTarget, event.currentTarget.getBoundingClientRect());
+  }
+
+  function planContext(event: MouseEvent & { currentTarget: EventTarget & HTMLElement }, plan: Plan, place: RowPlace) {
+    menuAtPointer(event, event.currentTarget.querySelector<HTMLElement>("[data-home]"), planMenu(plan, place));
+  }
+
+  function groupContext(event: MouseEvent, group: PlanGroup) {
+    const head = event.target instanceof Element ? event.target.closest(".group-head") : null;
+    menuAtPointer(event, head?.querySelector<HTMLElement>("[data-home]") ?? null, groupMenu(group));
+  }
+
+  function closeMenu(returnFocus: boolean) {
+    const home = menu?.home;
+    menu = null;
+    if (returnFocus) home?.focus();
+  }
+
+  const isOpen = (key: string): boolean => menu?.key === key && menu.home.isConnected;
 
   function newGroup() {
     startRename(createGroup("New group"));
@@ -132,9 +234,11 @@
     list?.querySelector<HTMLElement>(`[data-home="${id}"]`)?.focus();
   }
 
-  function rowOf(event: DragEvent): string | null {
-    const target = event.target;
-    return target instanceof Element ? (target.closest<HTMLElement>("[data-plan]")?.dataset.plan ?? null) : null;
+  function spotOf(event: DragEvent): DropSpot {
+    const target = event.target instanceof Element ? event.target : null;
+    const groupId = target?.closest<HTMLElement>("[data-group]")?.dataset.group ?? null;
+    const beforeId = groupId === null ? null : (target?.closest<HTMLElement>("[data-plan]")?.dataset.plan ?? null);
+    return { groupId, beforeId };
   }
 
   function dragStart(event: DragEvent, planId: string) {
@@ -143,27 +247,30 @@
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }
 
-  function dragOver(event: DragEvent, groupId: string) {
+  function dragOver(event: DragEvent) {
     if (!dragging) return;
-    event.preventDefault();
-    const row = rowOf(event);
-    dropBefore = row && row !== dragging ? row : null;
-    dropInto = row ? null : groupId;
+    drop = planDrop(chart.library, dragging, spotOf(event));
+    if (drop) event.preventDefault();
   }
 
-  function drop(event: DragEvent, groupId: string) {
+  function dragLeave(event: DragEvent) {
+    const next = event.relatedTarget;
+    if (!(next instanceof Node && list?.contains(next))) drop = null;
+  }
+
+  function dropPlan(event: DragEvent) {
     const planId = dragging;
-    if (!planId) return;
-    event.preventDefault();
-    const row = rowOf(event);
-    if (row !== planId) movePlan(planId, groupId, row);
+    const spot = planId ? planDrop(chart.library, planId, spotOf(event)) : null;
+    if (planId && spot) {
+      event.preventDefault();
+      movePlan(planId, spot.groupId, spot.beforeId);
+    }
     endDrag();
   }
 
   function endDrag() {
     dragging = null;
-    dropBefore = null;
-    dropInto = null;
+    drop = null;
   }
 </script>
 
@@ -180,20 +287,31 @@
   />
 {/snippet}
 
-{#snippet planRow(plan: Plan, movable: boolean)}
+{#snippet rowMenu(key: string)}
+  {#if menu?.key === key && menu.home.isConnected}
+    <MenuPopover label={menu.label} entries={menu.entries} anchor={menu.anchor} onpick={menu.pick} onclose={closeMenu} />
+  {/if}
+{/snippet}
+
+{#snippet planRow(plan: Plan, place: RowPlace)}
+  {@const movable = place === "tree"}
   {#if movable && chrome.renaming === plan.id}
     <li class="plan-row editing">{@render renameField(plan.id, plan.name, "Plan name", PLAN_NAME_LIMIT)}</li>
   {:else}
     {@const current = plan.id === chart.ui.planId}
+    {@const key = planKey(plan, place)}
+    {@const menuOpen = isOpen(key)}
     <li
       class="plan-row"
       class:current
+      class:menu-open={menuOpen}
       class:dragging={dragging === plan.id}
-      class:drop-before={dropBefore === plan.id}
+      class:drop-before={movable && drop?.beforeId === plan.id}
       data-plan={movable ? plan.id : undefined}
-      draggable={movable}
+      draggable={movable && !menuOpen}
       ondragstart={(event) => movable && dragStart(event, plan.id)}
       ondragend={endDrag}
+      oncontextmenu={(event) => planContext(event, plan, place)}
     >
       <button
         type="button"
@@ -201,19 +319,12 @@
         data-home={plan.id}
         aria-current={current ? "page" : undefined}
         onclick={() => chart.openPlan(plan.id)}
+        onkeydown={(event) => menuFromKeys(event, planMenu(plan, place))}
       >
         <span class="plan-name">{plan.name}</span>
         <span class="plan-meta">{meta(plan)}</span>
       </button>
-      <MenuButton
-        icon="more"
-        small
-        class="row-menu"
-        label="Options for {plan.name}"
-        tip="Plan options"
-        entries={planEntries(plan)}
-        onpick={(choice) => pickPlan(plan, choice)}
-      />
+      {@render rowMenu(key)}
     </li>
   {/if}
 {/snippet}
@@ -239,9 +350,9 @@
     <section class="battle-plans" aria-label="For this battle">
       <h3 class="section-label">For this battle · {battle.mapName}</h3>
       {#if battlePlans.length}
-        <ul class="plans">
+        <ul class="plans" bind:this={battleList}>
           {#each battlePlans as plan (plan.id)}
-            {@render planRow(plan, false)}
+            {@render planRow(plan, "battle")}
           {/each}
         </ul>
       {:else}
@@ -253,16 +364,17 @@
     </section>
   {/if}
 
-  <ul class="groups" bind:this={list}>
+  <ul class="groups" bind:this={list} ondragover={dragOver} ondragleave={dragLeave} ondrop={dropPlan}>
     {#each groups as view (view.group.id)}
       {@const group = view.group}
+      {@const key = groupKey(group)}
       <li
         class="group"
-        class:drop-into={dropInto === group.id}
-        ondragover={(event) => dragOver(event, group.id)}
-        ondrop={(event) => drop(event, group.id)}
+        class:drop-into={drop?.groupId === group.id && drop.beforeId === null}
+        data-group={group.id}
+        oncontextmenu={(event) => groupContext(event, group)}
       >
-        <div class="group-head">
+        <div class="group-head" class:menu-open={isOpen(key)}>
           {#if chrome.renaming === group.id}
             {@render renameField(group.id, group.name, "Group name", GROUP_NAME_LIMIT)}
           {:else}
@@ -272,6 +384,7 @@
               data-home={group.id}
               aria-expanded={view.open}
               onclick={() => updateGroup(group.id, { collapsed: !group.collapsed }, false)}
+              onkeydown={(event) => menuFromKeys(event, groupMenu(group))}
             >
               <ChartIcon name="chevron" size={14} />
               <span class="group-name">{group.name}</span>
@@ -279,30 +392,35 @@
                 {group.planIds.length}<span class="visually-hidden">{group.planIds.length === 1 ? " plan" : " plans"}</span>
               </span>
             </button>
-            <MenuButton
-              icon="more"
-              small
-              class="row-menu"
-              label="Options for {group.name}"
-              tip="Group options"
-              entries={GROUP_ENTRIES}
-              onpick={(choice) => pickGroup(group, choice)}
-            />
+            {@render rowMenu(key)}
           {/if}
         </div>
         {#if view.open}
           <ul class="plans">
             {#each view.plans as plan (plan.id)}
-              {@render planRow(plan, true)}
+              {@render planRow(plan, "tree")}
             {:else}
               <li class="group-empty">Drag a plan here, or use New plan.</li>
             {/each}
           </ul>
         {/if}
       </li>
-    {:else}
-      <li class="group-empty">No plan or map matches “{query.trim()}”.</li>
     {/each}
+    {#if topLevel.length}
+      <li class="top-level">
+        <ul class="plans">
+          {#each topLevel as plan (plan.id)}
+            {@render planRow(plan, "tree")}
+          {/each}
+        </ul>
+      </li>
+    {/if}
+    {#if !groups.length && !topLevel.length}
+      <li class="group-empty">No plan or map matches “{query.trim()}”.</li>
+    {/if}
+    {#if leaving}
+      <li class="top-drop" class:drop-into={drop?.groupId === null}>Drop here to move it to the top level</li>
+    {/if}
   </ul>
 
   <div class="panel-foot">
@@ -398,9 +516,17 @@
     flex: 1;
   }
 
-  .group {
+  .group,
+  .top-level {
     padding: var(--space-1) 0;
     border-top: 1px solid var(--border);
+  }
+
+  .top-drop {
+    padding: var(--space-2) var(--space-4) var(--space-2) var(--space-6);
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
   }
 
   .drop-into {
@@ -458,15 +584,8 @@
     color: var(--text-faint);
   }
 
-  .library-panel :global(.row-menu) {
-    opacity: 0;
-  }
-
-  .group-head:hover :global(.row-menu),
-  .plan-row:hover :global(.row-menu),
-  .library-panel :global(.row-menu:focus-visible),
-  .library-panel :global(.row-menu[aria-expanded="true"]) {
-    opacity: 1;
+  .menu-open > .disclosure {
+    color: var(--text);
   }
 
   .plan-row {
@@ -478,6 +597,7 @@
   }
 
   .plan-row:hover,
+  .plan-row.menu-open,
   .current {
     background: var(--surface-hover);
   }

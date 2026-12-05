@@ -141,7 +141,7 @@ export const RELEASES: readonly Release[] = [
         wash: "teal",
       },
       {
-        title: "Ships with real ranges",
+        title: "Real ship ranges",
         body: "Place friendly and enemy ships, pick the exact ship, and show its detection, gun, torpedo and radar rings.",
         hero: { kind: "glyphs", icons: ["rings"] },
         wash: "amber",

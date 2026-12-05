@@ -37,7 +37,7 @@ const EVERY_RELEASE = [
   "Skill cards",
   "Upgrades and signals",
   "Chart room",
-  "Ships with real ranges",
+  "Real ship ranges",
   "Present and share",
   "step 1",
   "step 2",
@@ -82,7 +82,7 @@ describe("onboardingPages", () => {
   });
 
   it("shows someone who saw release 7 the three Chart room pages alone", () => {
-    expect(titles(onboardingPages("release", 7))).toEqual(["Chart room", "Ships with real ranges", "Present and share"]);
+    expect(titles(onboardingPages("release", 7))).toEqual(["Chart room", "Real ship ranges", "Present and share"]);
   });
 
   it("gives every Chart room page a glyph hero from the title bar icon set and its own wash", () => {
@@ -116,7 +116,7 @@ describe("onboardingPages", () => {
       "Skill cards",
       "Upgrades and signals",
       "Chart room",
-      "Ships with real ranges",
+      "Real ship ranges",
       "Present and share",
       "Division marks",
       "step 1",

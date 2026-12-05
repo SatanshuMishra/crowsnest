@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -15,6 +16,7 @@ pub const LIBRARY_LIMIT: usize = 20 * 1024 * 1024;
 pub const IMAGE_LIMIT: usize = 50 * 1024 * 1024;
 const ENCODED_IMAGE_LIMIT: usize = IMAGE_LIMIT.div_ceil(3) * 4;
 const BACKUP_SUFFIX: &str = ".bak";
+const SET_ASIDE_SUFFIX: &str = ".unreadable-";
 const STAGING_SUFFIX: &str = ".tmp";
 const PNG_EXTENSION: &str = "png";
 const PNG_DATA_URL: &str = "data:image/png;base64,";
@@ -66,7 +68,17 @@ fn read_backup(path: &Path) -> Result<Value, PlanError> {
         })
 }
 
-pub fn save_library(path: &Path, library: &Value) -> Result<(), PlanError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviousPlans {
+    Replace,
+    SetAside,
+}
+
+pub fn save_library(
+    path: &Path,
+    previous: PreviousPlans,
+    library: &Value,
+) -> Result<(), PlanError> {
     let bytes = serde_json::to_vec(library).map_err(|error| {
         log::warn!("could not encode the plans: {error}");
         PlanError::LibraryNotSaved
@@ -76,6 +88,10 @@ pub fn save_library(path: &Path, library: &Value) -> Result<(), PlanError> {
     }
     path.parent()
         .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| match previous {
+            PreviousPlans::SetAside => set_aside(path),
+            PreviousPlans::Replace => Ok(()),
+        })
         .and_then(|()| keep_backup(path))
         .and_then(|()| write_atomically(path, &bytes))
         .map_err(|error| {
@@ -93,6 +109,24 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
         .into_iter()
         .collect();
     path.with_file_name(name)
+}
+
+fn set_aside(path: &Path) -> io::Result<()> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let suffix = format!("{SET_ASIDE_SUFFIX}{stamp}");
+    [path.to_path_buf(), backup_path(path)]
+        .iter()
+        .try_for_each(|kept| copy_if_present(kept, &with_suffix(kept, &suffix)))
+}
+
+fn copy_if_present(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::copy(from, to) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn keep_backup(path: &Path) -> io::Result<()> {
@@ -191,12 +225,22 @@ mod tests {
     fn saving_plans_keeps_the_previous_save_as_the_backup() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LIBRARY_FILE);
-        save_library(&path, &json!({"version": 1, "plans": {"a": 1}})).unwrap();
+        save_library(
+            &path,
+            PreviousPlans::Replace,
+            &json!({"version": 1, "plans": {"a": 1}}),
+        )
+        .unwrap();
         assert_eq!(
             file_names(dir.path()),
             BTreeSet::from([LIBRARY_FILE.to_owned()])
         );
-        save_library(&path, &json!({"version": 1, "plans": {"b": 2}})).unwrap();
+        save_library(
+            &path,
+            PreviousPlans::Replace,
+            &json!({"version": 1, "plans": {"b": 2}}),
+        )
+        .unwrap();
         assert_eq!(
             read_library(&path),
             Ok(json!({"version": 1, "plans": {"b": 2}}))
@@ -214,6 +258,47 @@ mod tests {
             file_names(dir.path()),
             BTreeSet::from([LIBRARY_FILE.to_owned(), backup_name])
         );
+    }
+
+    #[test]
+    fn a_set_aside_save_keeps_the_rejected_plans_and_their_backup_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LIBRARY_FILE);
+        fs::write(&path, json!({"version": 99}).to_string()).unwrap();
+        fs::write(backup_path(&path), json!({"version": 98}).to_string()).unwrap();
+        save_library(
+            &path,
+            PreviousPlans::SetAside,
+            &json!({"version": 1, "plans": {"a": 1}}),
+        )
+        .unwrap();
+        save_library(
+            &path,
+            PreviousPlans::Replace,
+            &json!({"version": 1, "plans": {"b": 2}}),
+        )
+        .unwrap();
+        save_library(
+            &path,
+            PreviousPlans::Replace,
+            &json!({"version": 1, "plans": {"c": 3}}),
+        )
+        .unwrap();
+        let kept = |prefix: &str| {
+            file_names(dir.path())
+                .into_iter()
+                .find(|name| name.starts_with(prefix))
+                .map(|name| stored(&dir.path().join(name)))
+        };
+        assert_eq!(
+            kept("chart-plans.json.unreadable-"),
+            Some(json!({"version": 99}))
+        );
+        assert_eq!(
+            kept("chart-plans.json.bak.unreadable-"),
+            Some(json!({"version": 98}))
+        );
+        assert_eq!(stored(&path), json!({"version": 1, "plans": {"c": 3}}));
     }
 
     #[test]
@@ -241,7 +326,12 @@ mod tests {
         let path = dir.path().join(LIBRARY_FILE);
         fs::write(&path, "cut short").unwrap();
         fs::write(backup_path(&path), json!({"version": 1}).to_string()).unwrap();
-        save_library(&path, &json!({"version": 1, "plans": {}})).unwrap();
+        save_library(
+            &path,
+            PreviousPlans::Replace,
+            &json!({"version": 1, "plans": {}}),
+        )
+        .unwrap();
         assert_eq!(stored(&path), json!({"version": 1, "plans": {}}));
         assert_eq!(stored(&backup_path(&path)), json!({"version": 1}));
     }
@@ -250,10 +340,10 @@ mod tests {
     fn plans_over_twenty_megabytes_are_refused_and_the_saved_plans_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LIBRARY_FILE);
-        save_library(&path, &json!({"version": 1})).unwrap();
+        save_library(&path, PreviousPlans::Replace, &json!({"version": 1})).unwrap();
         let oversized = json!({"version": 1, "notes": "x".repeat(LIBRARY_LIMIT)});
         assert_eq!(
-            save_library(&path, &oversized),
+            save_library(&path, PreviousPlans::Replace, &oversized),
             Err(PlanError::LibraryTooLarge)
         );
         assert_eq!(stored(&path), json!({"version": 1}));

@@ -49,7 +49,8 @@ export const SESSION_DELAY_MS = 350;
 export const SESSION_KEY = "crowsnest.chartRoom.session";
 export const RECENT_SHIP_LIMIT = 12;
 export const DEFAULT_GROUP_NAME = "Plans";
-export const UNTOUCHED_FILE_NOTE = "The Chart room opened empty and leaves the file alone until you change something.";
+export const UNTOUCHED_FILE_NOTE =
+  "The Chart room opened empty. Your first change starts a new plans file and keeps a copy of the old one in the same folder.";
 export const INVALID_LIBRARY_MESSAGE = `Your saved plans could not be read. ${UNTOUCHED_FILE_NOTE}`;
 
 export type DrawTool = "arrow" | "curve" | "route" | "line" | "circle" | "area" | "text" | "marker";
@@ -439,6 +440,7 @@ export class ChartStore {
   #gestureBase: Library | null = null;
   #revision = 0;
   #savedRevision = 0;
+  #setAsideOnSave = false;
   #saving: Promise<void> | null = null;
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
   #sessionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -509,6 +511,7 @@ export class ChartStore {
     const { library, error } = await this.#read();
     this.#library = library;
     this.loadError = error;
+    this.#setAsideOnSave = error !== null;
     this.#cancelSave();
     this.#savedRevision = this.#revision;
     this.saveState = "idle";
@@ -686,7 +689,8 @@ export class ChartStore {
   async #write(library: Library, revision: number): Promise<void> {
     this.saveState = "saving";
     try {
-      await chartApi.saveLibrary(library);
+      await chartApi.saveLibrary(library, this.#setAsideOnSave);
+      this.#setAsideOnSave = false;
       this.#savedRevision = revision;
       if (revision === this.#revision) this.saveState = "saved";
     } catch {

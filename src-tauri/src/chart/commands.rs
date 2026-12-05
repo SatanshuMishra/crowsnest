@@ -7,7 +7,7 @@ use crate::AppState;
 
 use super::catalog::{ChartState, NO_GAME};
 use super::model::{ChartCatalog, ChartLayout, MapLayer};
-use super::plans::{self, PlanError};
+use super::plans::{self, PlanError, PreviousPlans};
 
 #[tauri::command]
 pub async fn chart_catalog(
@@ -56,9 +56,15 @@ pub async fn chart_library(chart: State<'_, ChartState>) -> Result<Value, String
 pub async fn chart_save_library(
     chart: State<'_, ChartState>,
     library: Value,
+    set_aside: bool,
 ) -> Result<(), String> {
+    let previous = if set_aside {
+        PreviousPlans::SetAside
+    } else {
+        PreviousPlans::Replace
+    };
     chart
-        .save_library(library)
+        .save_library(previous, library)
         .await
         .map_err(|error| error.to_string())
 }

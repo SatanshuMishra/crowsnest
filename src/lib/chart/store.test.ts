@@ -173,6 +173,40 @@ describe("loading the library", () => {
     expect(saves()).toHaveLength(1);
   });
 
+  it("a rejected library is never overwritten: the first save sets the old file aside", async () => {
+    const store = await openStore({ ...savedLibrary(), version: 2 });
+    store.change(renamed("Scrims"));
+    await vi.advanceTimersByTimeAsync(600);
+    store.change(renamed("Ranked"));
+    await vi.advanceTimersByTimeAsync(600);
+    const asked = backend.invoke.mock.calls.flatMap(([command, args]) =>
+      command === "chart_save_library" ? [(args as { setAside: boolean }).setAside] : [],
+    );
+    expect(asked).toEqual([true, false]);
+  });
+
+  it("sets the old file aside after a read failure too, and only once a save succeeds", async () => {
+    let failing = true;
+    backend.invoke.mockImplementation(async (command: string) => {
+      if (command === "chart_library") throw "The file is in use.";
+      if (command === "chart_save_library" && failing) throw "Disk full.";
+      return command === "chart_save_library" ? undefined : catalogData;
+    });
+    const store = new ChartStore({ catalog: new ChartCatalogStore(), storage: null });
+    await store.load();
+    store.change(renamed("Scrims"));
+    await vi.advanceTimersByTimeAsync(600);
+    failing = false;
+    store.change(renamed("Ranked"));
+    await vi.advanceTimersByTimeAsync(600);
+    store.change(renamed("Clan"));
+    await vi.advanceTimersByTimeAsync(600);
+    const asked = backend.invoke.mock.calls.flatMap(([command, args]) =>
+      command === "chart_save_library" ? [(args as { setAside: boolean }).setAside] : [],
+    );
+    expect(asked).toEqual([true, true, false]);
+  });
+
   it("explains a library the backend could not read", async () => {
     backend.invoke.mockImplementation(async (command: string) => {
       if (command === "chart_library") throw "Access is denied.";

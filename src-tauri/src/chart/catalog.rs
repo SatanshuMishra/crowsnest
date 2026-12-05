@@ -182,12 +182,18 @@ impl ChartState {
             .unwrap_or(Err(PlanError::LibraryUnreadable))
     }
 
-    pub async fn save_library(&self, library: Value) -> Result<(), PlanError> {
+    pub async fn save_library(
+        &self,
+        previous: plans::PreviousPlans,
+        library: Value,
+    ) -> Result<(), PlanError> {
         let _saving = self.saving.lock().await;
         let library_file = self.library_file.clone();
-        tauri::async_runtime::spawn_blocking(move || plans::save_library(&library_file, &library))
-            .await
-            .unwrap_or(Err(PlanError::LibraryNotSaved))
+        tauri::async_runtime::spawn_blocking(move || {
+            plans::save_library(&library_file, previous, &library)
+        })
+        .await
+        .unwrap_or(Err(PlanError::LibraryNotSaved))
     }
 
     async fn loaded(&self, source: &GameSource) -> Result<Arc<BuildCatalog>, &'static str> {

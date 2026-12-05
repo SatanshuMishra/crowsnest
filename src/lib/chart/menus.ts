@@ -548,6 +548,34 @@ export function createMenus({ store, actions, board, overlays: bus }: MenuDeps) 
     }));
   }
 
+  const TURNS: readonly (readonly [string, number])[] = [
+    ["Right 15°", 15],
+    ["Right 45°", 45],
+    ["Right 90°", 90],
+    ["Half turn", 180],
+    ["Left 90°", -90],
+    ["Left 45°", -45],
+    ["Left 15°", -15],
+  ];
+
+  function turnRing(): RadialItem[] {
+    return TURNS.map(([label, degrees]) => ({
+      label,
+      bearing: degrees,
+      keep: true,
+      run: () => actions.rotateSelection(degrees),
+    }));
+  }
+
+  function editRing(): RadialItem[] {
+    return [
+      { label: "Duplicate", icon: "copy", run: () => actions.duplicateSelection() },
+      { label: "Mirror top–bottom", icon: "mirror", run: () => actions.mirrorSelection("topBottom") },
+      { label: "Mirror left–right", icon: "mirror", run: () => actions.mirrorSelection("leftRight") },
+      { label: "Copy", icon: "page", run: () => actions.copySelection() },
+    ];
+  }
+
   function multiMenu(list: readonly PlanElement[]): RadialItem[] {
     const ships = list.filter(isShip).map((element) => element.id);
     const drawings = list.filter((element) => !isShip(element)).map((element) => element.id);
@@ -565,8 +593,8 @@ export function createMenus({ store, actions, board, overlays: bus }: MenuDeps) 
       ships.length ? { label: "Status", icon: "status", children: statusRing(ships) } : null,
       drawings.length ? { label: "Colour", icon: "palette", children: swatchRing(drawings) } : null,
       { label: "Delete", icon: "trash", danger: true, run: () => actions.deleteSelection() },
-      { label: "Duplicate", icon: "copy", run: () => actions.duplicateSelection() },
-      { label: "Copy", icon: "page", run: () => actions.copySelection() },
+      ships.length ? { label: "Turn", icon: "turn", children: turnRing() } : null,
+      { label: "Edit", icon: "more", children: editRing() },
       { label: "Deselect", icon: "close", run: () => store.setUi({ selection: [] }) },
     ];
     return items.filter((item): item is RadialItem => item !== null);

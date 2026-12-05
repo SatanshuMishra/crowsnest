@@ -89,7 +89,7 @@ export const RANGE_KINDS: readonly RangeKind[] = [
 
 export const RANGE_BY_ID: ReadonlyMap<RangeKindId, RangeKind> = new Map(RANGE_KINDS.map((kind) => [kind.id, kind]));
 
-export type ModeFamily = "random" | "clan" | "free";
+export type ModeFamily = "random" | "ranked" | "clan" | "tournament" | "free";
 
 export interface GameMode {
   id: string;
@@ -113,6 +113,25 @@ export const GAME_MODES: readonly GameMode[] = [
   { id: "armsrace", label: "Arms Race", family: "random" },
   { id: "cvc_domination", label: "Clan battle", family: "clan" },
 ];
+
+export const OCCASIONAL_MODES: readonly GameMode[] = [
+  { id: "domination_4point_alt", label: "Domination, four caps, alternate", family: "random" },
+  { id: "domination_special", label: "Domination, special", family: "random" },
+  { id: "ranked_domination", label: "Ranked battle", family: "ranked" },
+  { id: "cvc_domination_brawl", label: "Clan brawl", family: "clan" },
+  { id: "domination_tournament_3point", label: "Tournament", family: "tournament" },
+  { id: "domination_tournament_4point", label: "Tournament, four caps", family: "tournament" },
+  { id: "domination_tournament_4point_alt", label: "Tournament, four caps, alternate", family: "tournament" },
+];
+
+const NAMED_MODE_IDS: ReadonlySet<string> = new Set(
+  [...GAME_MODES, ...OCCASIONAL_MODES, FREE_MODE].map((mode) => mode.id),
+);
+
+export function modeLabel(id: string): string {
+  const words = id.replaceAll("_", " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
 
@@ -153,11 +172,19 @@ export type CatalogSource = Pick<ChartCatalog, "build" | "maps" | "layouts" | "s
 
 function modesFrom(layouts: readonly ChartLayout[]): ChartMode[] {
   const seen = new Map(layouts.map((layout) => [layout.modeId, layout.caps]));
-  const game = GAME_MODES.map((mode): ChartMode => {
+  const everyday = GAME_MODES.map((mode): ChartMode => {
     const caps = seen.get(mode.id);
     return caps ? { ...mode, caps, unseen: false } : { ...mode, caps: [], unseen: true };
   });
-  return [...game, FREE_MODE];
+  const occasional = OCCASIONAL_MODES.flatMap((mode): ChartMode[] => {
+    const caps = seen.get(mode.id);
+    return caps ? [{ ...mode, caps, unseen: false }] : [];
+  });
+  const unnamed = [...seen]
+    .filter(([id]) => !NAMED_MODE_IDS.has(id))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, caps]): ChartMode => ({ id, label: modeLabel(id), family: "random", caps, unseen: false }));
+  return [...everyday, ...occasional, ...unnamed, FREE_MODE];
 }
 
 const UNSEEN_MODES = modesFrom([]);

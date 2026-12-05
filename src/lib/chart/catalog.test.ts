@@ -7,6 +7,7 @@ import {
   GAME_MODES,
   indexCatalog,
   mapById,
+  modeLabel,
   modeOf,
   modesOf,
   nationName,
@@ -104,6 +105,30 @@ describe("maps and modes", () => {
     expect(modes.find((mode) => mode.id === "armsrace")).toMatchObject({ unseen: true, caps: [] });
     expect(modes.at(-1)).toEqual(FREE_MODE);
     expect(seenModeCount(index, britain)).toBe(2);
+  });
+
+  it("adds the occasional and unnamed modes a map has after the everyday ones", () => {
+    const extra = withLayouts(index, [
+      { mapId: "52_Britain", modeId: "domination_tournament_3point", caps: [cap("A", 5, 5, -1)] },
+      { mapId: "52_Britain", modeId: "ranked_domination", caps: [cap("B", 6, 6, -1)] },
+      { mapId: "52_Britain", modeId: "zz_event_rush", caps: [cap("C", 7, 7, -1)] },
+    ]);
+    const tail = modesOf(extra, britain).slice(GAME_MODES.length);
+    expect(tail.map((mode) => [mode.id, mode.label])).toEqual([
+      ["ranked_domination", "Ranked battle"],
+      ["domination_tournament_3point", "Tournament"],
+      ["zz_event_rush", "Zz event rush"],
+      ["free", "Map only"],
+    ]);
+    expect(seenModeCount(extra, britain)).toBe(3);
+    expect(modesOf(extra, { id: "04_Archipelago" }).map((mode) => mode.id)).toEqual([
+      ...GAME_MODES.map((mode) => mode.id),
+      "free",
+    ]);
+  });
+
+  it("names an unknown mode from its id", () => {
+    expect(modeLabel("domination_5point_storm")).toBe("Domination 5point storm");
   });
 
   it("prefers the asked mode, then the first seen mode, then the map alone", () => {

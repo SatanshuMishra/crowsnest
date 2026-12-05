@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -56,22 +56,27 @@ fn chunk_size(settings: &str) -> Option<f64> {
     }
 }
 
-pub fn is_map_space_id(id: &str) -> bool {
-    let leading_digits = id.chars().take_while(char::is_ascii_digit).count();
-    leading_digits >= LEADING_DIGITS
+pub fn is_safe_space_id(id: &str) -> bool {
+    !id.is_empty()
         && id
             .chars()
             .all(|letter| letter.is_ascii_alphanumeric() || letter == '_' || letter == '-')
 }
 
+pub fn is_battle_space_id(id: &str, laid_out: &HashSet<String>) -> bool {
+    let leading_digits = id.chars().take_while(char::is_ascii_digit).count();
+    is_safe_space_id(id) && (leading_digits >= LEADING_DIGITS || laid_out.contains(id))
+}
+
 pub fn read_spaces(
     vfs: &VfsPath,
     names: &impl Fn(&str) -> Option<String>,
+    laid_out: &HashSet<String>,
 ) -> VfsResult<Vec<MapSpace>> {
     let listed: Vec<MapSpace> = vfs
         .join(SPACES_FOLDER)?
         .read_dir()?
-        .filter_map(|space| map_space(&space, names))
+        .filter_map(|space| map_space(&space, names, laid_out))
         .collect();
     Ok(newest_per_name(&listed))
 }
@@ -93,9 +98,13 @@ fn map_order(space: &MapSpace) -> (u32, &str) {
     (digits.parse().unwrap_or_default(), &space.id)
 }
 
-fn map_space(space: &VfsPath, names: &impl Fn(&str) -> Option<String>) -> Option<MapSpace> {
+fn map_space(
+    space: &VfsPath,
+    names: &impl Fn(&str) -> Option<String>,
+    laid_out: &HashSet<String>,
+) -> Option<MapSpace> {
     let id = space.filename();
-    if !is_map_space_id(&id) {
+    if !is_battle_space_id(&id, laid_out) {
         return None;
     }
     let name = names(&format!("{NAME_KEY_PREFIX}{}", id.to_uppercase()))
@@ -261,15 +270,27 @@ mod tests {
     }
 
     #[test]
-    fn map_ids_start_with_two_digits_and_hold_only_plain_letters() {
-        assert!(is_map_space_id("00_CO_ocean"));
-        assert!(is_map_space_id("58_RidgeNew"));
-        assert!(!is_map_space_id("Dock_ocean"));
-        assert!(!is_map_space_id("s03_Labyrinth"));
-        assert!(!is_map_space_id("5_Ring"));
-        assert!(!is_map_space_id("00_../secrets"));
-        assert!(!is_map_space_id("00_ring/minimap"));
-        assert!(!is_map_space_id(""));
+    fn battle_maps_start_with_two_digits_or_have_a_known_cap_layout() {
+        let laid_out = HashSet::from(["r01_military_navigation".to_owned()]);
+        assert!(is_battle_space_id("00_CO_ocean", &laid_out));
+        assert!(is_battle_space_id("58_RidgeNew", &laid_out));
+        assert!(is_battle_space_id("r01_military_navigation", &laid_out));
+        assert!(!is_battle_space_id(
+            "r01_military_navigation",
+            &HashSet::new()
+        ));
+        assert!(!is_battle_space_id("Dock_ocean", &laid_out));
+        assert!(!is_battle_space_id("s03_Labyrinth", &laid_out));
+        assert!(!is_battle_space_id("5_Ring", &laid_out));
+        assert!(!is_battle_space_id("00_../secrets", &laid_out));
+    }
+
+    #[test]
+    fn safe_space_ids_hold_only_plain_letters() {
+        assert!(is_safe_space_id("r01_military_navigation"));
+        assert!(!is_safe_space_id("00_../secrets"));
+        assert!(!is_safe_space_id("00_ring/minimap"));
+        assert!(!is_safe_space_id(""));
     }
 
     #[test]
@@ -315,7 +336,7 @@ mod tests {
         put(&root, "spaces/03_Labyrinth/minimap.png", b"land");
         put(&root, "spaces/Dock/space.settings", settings);
         put(&root, "spaces/Dock/minimap.png", b"land");
-        let listed = read_spaces(&root, &names).unwrap();
+        let listed = read_spaces(&root, &names, &HashSet::new()).unwrap();
         let sorted = chart_maps(&listed, &HashMap::new());
         let summary: Vec<(&str, &str)> = sorted
             .iter()
@@ -343,14 +364,14 @@ mod tests {
             "IDS_SPACES/45_ZIGZAG" => Some("Loop".to_owned()),
             _ => None,
         };
-        let listed = read_spaces(&root, &ridges).unwrap();
+        let listed = read_spaces(&root, &ridges, &HashSet::new()).unwrap();
         let ids: BTreeSet<&str> = listed.iter().map(|space| space.id.as_str()).collect();
         assert_eq!(ids, BTreeSet::from(["45_Zigzag", "58_RidgeNew"]));
         let renamed = |key: &str| {
             ridges(key)
                 .or_else(|| (key == "IDS_SPACES/100_RIDGE2").then(|| "Mountain Range".to_owned()))
         };
-        let newest: Vec<String> = read_spaces(&root, &renamed)
+        let newest: Vec<String> = read_spaces(&root, &renamed, &HashSet::new())
             .unwrap()
             .into_iter()
             .filter(|space| space.name == "Mountain Range")

@@ -248,7 +248,7 @@ fn image_file(
     catalog
         .spaces
         .iter()
-        .find(|space| space.id == map_id && maps::is_map_space_id(&space.id))
+        .find(|space| space.id == map_id && maps::is_safe_space_id(&space.id))
         .map(|space| maps::image_path(&maps_dir(cache_dir, catalog.build), &space.id, layer))
 }
 
@@ -349,7 +349,11 @@ fn read_game(
     let resources = load_game_resources(game_root, version)?;
     let translations = gettext::Catalog::parse(File::open(translations_path(game_root, build))?)?;
     let names = |key: &str| translated(&translations, key);
-    let spaces = maps::read_spaces(&resources.vfs, &names)?;
+    let laid_out = layouts::seed_layouts()
+        .into_iter()
+        .map(|layout| layout.map_id)
+        .collect();
+    let spaces = maps::read_spaces(&resources.vfs, &names, &laid_out)?;
     if spaces.is_empty() {
         return Err("the game files list no maps".into());
     }

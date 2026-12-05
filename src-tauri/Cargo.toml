@@ -40,6 +40,7 @@ wows_replays = "=0.46.0"
 wowsunpack = { version = "=0.45.0", default-features = false, features = ["vfs-mmap"] }
 gettext = "0.4.0"
 base64 = "0.22"
+pickled = "=2.0.0-alpha9"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
@@ -47,7 +48,6 @@ winreg = "0.56"
 [dev-dependencies]
 http = "1"
 tempfile = "3"
-pickled = "=2.0.0-alpha9"
 
 [profile.release]
 codegen-units = 1

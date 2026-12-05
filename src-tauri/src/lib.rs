@@ -14,6 +14,7 @@ mod wg;
 
 use tauri::Manager;
 
+use crate::chart::catalog::ChartState;
 use crate::monitor::Monitor;
 use crate::settings::SettingsFile;
 
@@ -42,6 +43,7 @@ pub fn run() {
             let cache_dir = app.path().app_cache_dir()?;
             let settings_file = SettingsFile::in_dir(&config_dir);
             let settings = settings_file.load_or_default();
+            app.manage(ChartState::new(&cache_dir, &config_dir));
             let monitor = Monitor::new(app.handle().clone(), cache_dir, settings.clone());
             app.manage(AppState {
                 monitor: monitor.clone(),
@@ -67,6 +69,12 @@ pub fn run() {
             commands::skill_catalog,
             commands::app_info,
             commands::open_log_folder,
+            chart::commands::chart_catalog,
+            chart::commands::chart_refresh_layouts,
+            chart::commands::chart_map_image,
+            chart::commands::chart_library,
+            chart::commands::chart_save_library,
+            chart::commands::chart_save_image,
         ])
         .run(tauri::generate_context!())
         .expect("Crowsnest failed to start");

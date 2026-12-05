@@ -41,6 +41,18 @@
   --toast-life: 6s;
 
   --pip-size: 6px;
+  --inspector-width: 17.5rem;
+  --plan-header-height: 2.75rem;
+  --pagebar-height: 2.5rem;
+  --dock-button: 34px;
+  --radial-hub: 34px;
+  --radial-inner: 46px;
+  --radial-outer: 118px;
+  --radial-icon-ring: 82px;
+  --marker-size: 22px;
+  --laser-life: 1100ms;
+  --map-picker-width: 60rem;
+  --map-picker-height: 38rem;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --duration-fast: 120ms;
@@ -94,6 +106,18 @@
   --wash-amber: #d9a441;
   --wash-green: #5dbb7c;
   --wash-strength: 24%;
+
+  --board-bg: #0e0f10;
+  --plan-ally: #4fd1c5;
+  --plan-enemy: #ff8a7a;
+  --plan-amber: #f2c063;
+  --plan-violet: #b79cff;
+  --plan-blue: #8ab4f8;
+  --plan-ink: #f4f4f4;
+  --plan-halo: rgb(6 10 12 / 88%);
+  --plan-cap: rgb(255 255 255 / 82%);
+  --laser: #ffd84d;
+  --glass: rgb(26 26 26 / 86%);
 }
 
 [data-theme="light"] {
@@ -141,6 +165,9 @@
   --wash-amber: #e0a43a;
   --wash-green: #45ad69;
   --wash-strength: 18%;
+
+  --board-bg: #e9eaeb;
+  --glass: rgb(255 255 255 / 88%);
 }
 
 [data-theme="dark"][data-palette="vibrant"] {
@@ -185,6 +212,11 @@
   --tier-great: #4c45f8;
   --tier-unicum: #9105f3;
   --tier-super-unicum: #bc0486;
+}
+
+[data-palette="friendly"] {
+  --plan-ally: #56b4e9;
+  --plan-enemy: #f39a2b;
 }
 
 [data-text-size="normal"] {

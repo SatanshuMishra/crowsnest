@@ -32,7 +32,7 @@
   <path {d} class="draft-line" vector-effect="non-scaling-stroke" />
 {/snippet}
 
-<g class="draft" pointer-events="none">
+<g class="draft" data-layer="draft" pointer-events="none">
   {#if draft.marquee}
     <rect
       x={draft.marquee.x}

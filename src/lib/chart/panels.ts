@@ -156,22 +156,6 @@ export const withKey = (label: string, key?: string): string => (key ? `${label}
 export const countOf = (count: number, one: string, many = `${one}s`): string =>
   `${count} ${count === 1 ? one : many}`;
 
-export interface Insets {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-export const BOARD_INSETS: Insets = { left: 58, right: 14, top: 14, bottom: 44 };
-
-export function fitScale(width: number, height: number, km: number, insets: Insets = BOARD_INSETS): number {
-  if (km <= 0) return 1;
-  const across = (width - insets.left - insets.right) / km;
-  const down = (height - insets.top - insets.bottom) / km;
-  return Math.max(1, Math.min(across, down));
-}
-
 const SCALE_STEPS_KM = [0.5, 1, 2, 3, 5, 10, 15, 20];
 const SCALE_TARGET_PX = 110;
 const SCALE_SLACK = 0.7;

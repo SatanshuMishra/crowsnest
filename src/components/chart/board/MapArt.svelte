@@ -10,7 +10,7 @@
   let { images, size, muted }: Props = $props();
 </script>
 
-<g class="map-art" class:muted pointer-events="none">
+<g class="map-art" class:muted data-layer="map" pointer-events="none">
   {#each images as href, index (index)}
     <image {href} x="0" y="0" width={size} height={size} preserveAspectRatio="none" />
   {/each}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { addFleet, clearPage, setDraft, setStyle, setTool, toggleLayer } from "../../lib/chart/actions";
-  import { clearRulers } from "../../lib/chart/board.svelte";
+  import { boardTools, clearRulers } from "../../lib/chart/board.svelte";
   import { roman } from "../../lib/chart/catalog.svelte";
   import { belowOf } from "../../lib/chart/chrome.svelte";
   import { DEFAULT_KNOTS } from "../../lib/chart/geometry";
@@ -121,7 +121,7 @@
       {/if}
     {:else if tool === "ruler"}
       <ChartSwitch small label="Keep earlier rulers" checked={chart.ui.keepRulers} onchange={(keepRulers) => chart.setUi({ keepRulers })} />
-      <button type="button" class="option-button" onclick={() => clearRulers()}>
+      <button type="button" class="option-button" disabled={boardTools.rulers.length === 0} onclick={() => clearRulers()}>
         <ChartIcon name="close" size={16} />
         <span>Clear rulers</span>
       </button>

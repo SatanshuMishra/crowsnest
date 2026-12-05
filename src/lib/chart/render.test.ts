@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { indexCatalog } from "./catalog.svelte";
 import {
+  BOARD_INSETS,
   DEFAULT_LABEL_SPOT,
+  fitScale,
   fittedView,
   handleKey,
   handlesOf,
@@ -204,5 +206,18 @@ describe("tweenedPoses", () => {
     expect([pose?.x, pose?.y]).toEqual([5, 2]);
     expect((pose?.heading ?? 0) % 360).toBeCloseTo(0, 9);
     expect(poses.has("s2")).toBe(false);
+  });
+});
+
+describe("fitScale", () => {
+  it("fits the playable area inside the board insets on the tighter axis", () => {
+    const width = 1000 + BOARD_INSETS.left + BOARD_INSETS.right;
+    const height = 600 + BOARD_INSETS.top + BOARD_INSETS.bottom;
+    expect(fitScale({ km: 30 }, width, height)).toBe(20);
+  });
+
+  it("never fits below one pixel per kilometre, nor on a map with no playable area", () => {
+    expect(fitScale({ km: 30 }, 40, 40)).toBe(1);
+    expect(fitScale({ km: 0 }, 1000, 800)).toBe(1);
   });
 });

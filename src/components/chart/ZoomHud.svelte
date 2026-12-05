@@ -1,15 +1,13 @@
 <script lang="ts">
   import { board, fit, zoomCentre } from "../../lib/chart/board.svelte";
-  import { fitScale, niceScale, zoomPercent } from "../../lib/chart/panels";
-  import { chart } from "../../lib/chart/store.svelte";
+  import { niceScale, zoomPercent } from "../../lib/chart/panels";
   import ChartIconButton from "./ChartIconButton.svelte";
 
   const ZOOM_STEP = 1.25;
 
   const k = $derived(board.view.k);
-  const fitK = $derived(fitScale(board.width, board.height, chart.currentMap?.km ?? 0));
-  const scale = $derived(niceScale(k));
-  const zoom = $derived(zoomPercent(k, fitK));
+    const scale = $derived(niceScale(k));
+  const zoom = $derived(zoomPercent(k, board.fitK));
 </script>
 
 <div class="zoom-hud">

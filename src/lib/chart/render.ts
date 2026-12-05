@@ -489,6 +489,7 @@ export const ZOOM_IN_LIMIT = 16;
 
 export function fitScale(map: Pick<ChartMap, "km">, width: number, height: number, insets: Insets = BOARD_INSETS): number {
   const span = map.km;
+  if (span <= 0) return 1;
   return Math.max(1, Math.min((width - insets.left - insets.right) / span, (height - insets.top - insets.bottom) / span));
 }
 

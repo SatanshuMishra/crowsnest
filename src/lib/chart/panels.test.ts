@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  BOARD_INSETS,
   drawingHeading,
-  fitScale,
   fleetMeta,
   headingFrom,
   isClock,
@@ -105,16 +103,6 @@ function library(): Library {
 }
 
 describe("board zoom readings", () => {
-  it("fits the playable area inside the board insets on the tighter axis", () => {
-    const width = 1000 + BOARD_INSETS.left + BOARD_INSETS.right;
-    const height = 600 + BOARD_INSETS.top + BOARD_INSETS.bottom;
-    expect(fitScale(width, height, 30)).toBe(20);
-  });
-
-  it("never fits below one pixel per kilometre", () => {
-    expect(fitScale(40, 40, 30)).toBe(1);
-  });
-
   it("picks the smallest round scale bar near 110 pixels", () => {
     expect(niceScale(10)).toEqual({ km: 10, px: 100 });
     expect(niceScale(100)).toEqual({ km: 1, px: 100 });

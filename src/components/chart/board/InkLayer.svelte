@@ -11,7 +11,7 @@
   let { strokes }: Props = $props();
 </script>
 
-<g class="ink-layer" pointer-events="none">
+<g class="ink-layer" data-layer="ink" pointer-events="none">
   {#each strokes as stroke (stroke.id)}
     <InkMark {stroke} />
   {/each}

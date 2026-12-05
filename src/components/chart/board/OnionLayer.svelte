@@ -13,7 +13,7 @@
   let { ghosts, k }: Props = $props();
 </script>
 
-<g class="onion" pointer-events="none">
+<g class="onion" data-layer="onion" pointer-events="none">
   {#each ghosts as ghost (ghost.ship.id)}
     {@const ship = ghost.ship}
     {#if ghost.to}

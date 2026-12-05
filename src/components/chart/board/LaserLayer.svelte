@@ -13,7 +13,7 @@
   let { laser, k }: Props = $props();
 </script>
 
-<g class="laser" pointer-events="none">
+<g class="laser" data-layer="laser" pointer-events="none">
   {#each laser.strokes as stroke, position (position)}
     <polyline
       points={pointsAttr(stroke)}

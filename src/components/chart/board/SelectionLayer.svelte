@@ -20,7 +20,7 @@
     element.kind === "arrow" || element.kind === "route" || element.kind === "area" || element.kind === "circle";
 </script>
 
-<g class="selection">
+<g class="selection" data-layer="selection">
   {#each list as element (element.id)}
     {#if element.kind === "ship"}
       <Pinned at={[element.x, element.y]} {k}><circle r="14.5" class="select-ring" /></Pinned>

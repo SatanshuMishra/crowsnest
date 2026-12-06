@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.6.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.5.0...v1.6.0) (2026-12-06)
+
+
+### Features
+
+* **intro:** announce the still status dot on the What's new card ([6d0b32d](https://github.com/SatanshuMishra/crowsnest/commit/6d0b32d5c5871c91a2718f1d3554a11927d05604))
+
+
+### Bug Fixes
+
+* **app:** pause the waiting radar while the window is in the background ([abc2efb](https://github.com/SatanshuMishra/crowsnest/commit/abc2efb5bc5f422c0bf7c932d55d69fd780421a2))
+* **app:** replace the waiting radar sweep with a still status dot ([ffe0009](https://github.com/SatanshuMishra/crowsnest/commit/ffe000999238848ffb9093b9760db51ae46663e1))
+* **app:** show the connection as a still dot instead of a turning sweep ([0c0ef11](https://github.com/SatanshuMishra/crowsnest/commit/0c0ef11734460ad1c740a2907908ff5d4aabd2c7))
+
 ## [1.5.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.4.0...v1.5.0) (2026-12-05)
 
 

@@ -45,6 +45,7 @@ const EVERY_RELEASE = [
   "Plan groups",
   "Ruler from the menu",
   "New ship defaults",
+  "Lighter while waiting",
   "step 1",
   "step 2",
   "step 3",
@@ -107,7 +108,7 @@ describe("onboardingPages", () => {
   });
 
   it("shows someone who saw release 8 the six Chart room tuning pages alone", () => {
-    expect(titles(onboardingPages("release", 8))).toEqual([
+    expect(titles(onboardingPages("release", 8, RELEASES.slice(0, 9)))).toEqual([
       "Ship icon size",
       "Turn together",
       "Mirrored copies",
@@ -130,6 +131,18 @@ describe("onboardingPages", () => {
     ]);
     const washes = release?.features.map((feature) => feature.wash) ?? [];
     expect(washes.every((wash, index) => index === 0 || wash !== washes[index - 1])).toBe(true);
+  });
+
+  it("shows someone who saw release 9 the still status dot page alone", () => {
+    expect(titles(onboardingPages("release", 9))).toEqual(["Lighter while waiting"]);
+  });
+
+  it("gives the status dot page a glyph hero on a wash unlike the page before it", () => {
+    const release = RELEASES.find((entry) => entry.version === 10);
+    const before = RELEASES.find((entry) => entry.version === 9)?.features.at(-1);
+    expect(release?.appearanceSteps).toBe(false);
+    expect(release?.features[0]?.hero.kind).toBe("glyphs");
+    expect(release?.features[0]?.wash).not.toBe(before?.wash);
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {
@@ -160,6 +173,7 @@ describe("onboardingPages", () => {
       "Plan groups",
       "Ruler from the menu",
       "New ship defaults",
+      "Lighter while waiting",
       "Division marks",
       "step 1",
       "step 2",

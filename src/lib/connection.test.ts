@@ -7,10 +7,9 @@ describe("connectionStatus", () => {
       connected: true,
       label: "Connected",
       detail: "Waiting for battle",
-      activity: "listening",
     });
     expect(connectionStatus({ phase: "loading", connected: true }).detail).toBe("Loading stats");
-    expect(connectionStatus({ phase: "inBattle", connected: true }).activity).toBe("steady");
+    expect(connectionStatus({ phase: "inBattle", connected: true }).detail).toBe("In battle");
   });
 
   it("says Not connected with the reason when nothing is being watched", () => {

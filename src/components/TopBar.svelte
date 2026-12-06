@@ -8,7 +8,7 @@
   import WindowControls from "./WindowControls.svelte";
   import IconButton from "./ui/IconButton.svelte";
   import { backend } from "../lib/backend";
-  import { connectionStatus, sweepRests } from "../lib/connection";
+  import { connectionStatus } from "../lib/connection";
   import { focusViewHeading } from "../lib/focus";
   import { matchType, regionLabel, regionName } from "../lib/format";
   import {
@@ -38,7 +38,6 @@
   let refreshWatch: RefreshWatch | null = null;
   let lastRefreshAt = $state<number | null>(null);
   let now = $state(performance.now());
-  let windowFocused = $state(document.hasFocus());
 
   const battle = $derived(snapshot?.battle ?? null);
   const region = $derived(battle?.region ?? snapshot?.install?.region ?? null);
@@ -49,7 +48,6 @@
   const showsMatch = $derived(battle !== null && (onMonitor || (onChart && inBattle)));
   const lastBattle = $derived(onMonitor && battle !== null && snapshot?.phase === "waiting");
   const status = $derived(snapshot ? connectionStatus(snapshot) : null);
-  const sweepResting = $derived(status !== null && sweepRests(status.activity, windowFocused));
   const watchedFolder = $derived(app.settings?.replaysDirOverride ?? snapshot?.install?.replaysDir ?? null);
   const statusTitle = $derived(
     status?.connected && watchedFolder ? `Watching ${watchedFolder} for new battles` : undefined,
@@ -133,8 +131,6 @@
   }
 </script>
 
-<svelte:window onfocus={() => (windowFocused = true)} onblur={() => (windowFocused = false)} />
-
 <header class="top-bar" use:windowDrag>
   <div class="match">
     {#if titled}
@@ -163,17 +159,11 @@
     <p
       class="status"
       class:connected={status.connected}
-      class:resting={sweepResting}
-      data-activity={status.activity}
       title={statusTitle}
       aria-live="polite"
       aria-atomic="true"
     >
-      <svg class="radar" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-        <circle class="ring" cx="8" cy="8" r="6.5" />
-        <path class="sweep" d="M8 8V1.5a6.5 6.5 0 0 1 5.63 3.25Z" />
-        <circle class="core" cx="8" cy="8" r="2.25" />
-      </svg>
+      <span class="dot" aria-hidden="true"></span>
       <span class="label">{status.label}</span>
       <span class="detail">{status.detail}</span>
     </p>
@@ -271,58 +261,17 @@
     color: var(--text);
   }
 
-  .radar {
+  .dot {
     flex: none;
-    color: var(--warning);
-    overflow: visible;
-    transition: color var(--duration-base) var(--ease-out);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warning);
+    transition: background-color var(--duration-base) var(--ease-out);
   }
 
-  .connected .radar {
-    color: var(--success);
-  }
-
-  .ring {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.25;
-    opacity: 0.6;
-  }
-
-  .sweep {
-    fill: currentColor;
-    opacity: 0.5;
-    transform-origin: 8px 8px;
-    animation: sweep 3s linear infinite;
-  }
-
-  .core {
-    fill: currentColor;
-  }
-
-  [data-activity="busy"] .sweep {
-    animation-duration: 1s;
-  }
-
-  .resting .sweep {
-    animation-play-state: paused;
-  }
-
-  [data-activity="steady"] .sweep {
-    opacity: 0;
-    animation: none;
-  }
-
-  @keyframes sweep {
-    to {
-      rotate: 1turn;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .sweep {
-      animation: none;
-    }
+  .connected .dot {
+    background: var(--success);
   }
 
   .cooldown {

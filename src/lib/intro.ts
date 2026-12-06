@@ -196,6 +196,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 10,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "Lighter while waiting",
+        body: "Crowsnest now shows its status in the title bar as a still dot, so it uses almost no processor time while it waits beside the game.",
+        hero: { kind: "glyphs", icons: ["gauge"] },
+        wash: "green",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

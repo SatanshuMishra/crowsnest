@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionStatus } from "./connection";
+import { connectionStatus, sweepRests } from "./connection";
 
 describe("connectionStatus", () => {
   it("says Connected while Crowsnest watches the game, with what it is doing", () => {
@@ -24,5 +24,16 @@ describe("connectionStatus", () => {
       "Replays off",
       "Replays folder unavailable",
     ]);
+  });
+});
+
+describe("sweepRests", () => {
+  it("holds the waiting sweep still while the window is in the background", () => {
+    expect(sweepRests("listening", false)).toBe(true);
+    expect(sweepRests("listening", true)).toBe(false);
+  });
+
+  it("keeps the loading sweep turning in the background, where the player watches stats arrive", () => {
+    expect(sweepRests("busy", false)).toBe(false);
   });
 });

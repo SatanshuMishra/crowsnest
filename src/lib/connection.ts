@@ -35,3 +35,7 @@ export function connectionStatus(snapshot: Pick<Snapshot, "phase" | "connected">
     activity: "steady",
   };
 }
+
+export function sweepRests(activity: Activity, windowFocused: boolean): boolean {
+  return activity === "listening" && !windowFocused;
+}

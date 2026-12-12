@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.1](https://github.com/SatanshuMishra/crowsnest/compare/v1.7.0...v1.7.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** match the tauri crates to the npm packages ([6b55a3e](https://github.com/SatanshuMishra/crowsnest/commit/6b55a3e6938b4bf52a45051d27ae3e09df6b6423))
+* **deps:** match the Tauri crates to the npm packages ([39dc6f6](https://github.com/SatanshuMishra/crowsnest/commit/39dc6f6aa701891dcff71d35c260609b1eb3051d))
+
 ## [1.7.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.6.0...v1.7.0) (2026-12-12)
 
 

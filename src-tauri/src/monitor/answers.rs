@@ -6,7 +6,9 @@ use crate::modes;
 use crate::rating::expected::ExpectedValues;
 use crate::wg::client::{AccountRecord, ShipRecord, WgError, is_transient};
 
-use super::heal::{ANSWER_RETRIES, Ask, Budget, Scope, Wanted, claim_batched, claim_each};
+use super::heal::{
+    ANSWER_RETRIES, Ask, Budget, Scope, Wanted, claim_batched, claim_each, first_pass_requests,
+};
 use super::{Roster, ShipResults};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,6 +266,24 @@ impl Answers {
                     .map(|ask| (account.account_id, ask))
             })
             .collect()
+    }
+
+    pub fn first_pass_requests(&self, humans: &[String]) -> u32 {
+        let ship_requests = humans
+            .iter()
+            .filter(|name| {
+                self.account_named(name)
+                    .is_none_or(AccountRecord::shares_statistics)
+            })
+            .count();
+        first_pass_requests(humans.len(), ship_requests)
+    }
+
+    fn account_named(&self, name: &str) -> Option<&AccountRecord> {
+        self.roster
+            .ids_by_name
+            .get(&name.to_lowercase())
+            .and_then(|id| self.roster.accounts.get(id))
     }
 
     pub fn has_automatic_work(&self, humans: &[String], budget: Budget) -> bool {
@@ -580,6 +600,13 @@ mod tests {
         assert!(!answers.has_automatic_work(&players, spent));
         let lasting = answers.with_ship_stats(5, Err(WgError::InvalidApplicationId));
         assert!(!lasting.has_automatic_work(&players, Budget::for_players(2)));
+    }
+
+    #[test]
+    fn the_first_pass_asks_for_ships_of_players_who_share_or_are_not_known_yet() {
+        let players = humans(&["Seen", "Shy", "Ghost"]);
+        assert_eq!(Answers::default().first_pass_requests(&players), 6);
+        assert_eq!(loaded_roster().first_pass_requests(&players), 5);
     }
 
     #[test]

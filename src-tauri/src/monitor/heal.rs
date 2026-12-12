@@ -55,7 +55,7 @@ impl Scope {
         self == Scope::Refresh || misses <= ANSWER_RETRIES
     }
 
-    fn charges_budget(self) -> bool {
+    fn limited_by_budget(self) -> bool {
         self == Scope::Automatic
     }
 }
@@ -77,8 +77,15 @@ pub struct Budget {
 impl Budget {
     pub fn for_players(players: usize) -> Budget {
         Budget {
-            granted: first_pass_requests(players),
+            granted: first_pass_requests(players, players),
             spent: 0,
+        }
+    }
+
+    pub fn within(self, requests: u32) -> Budget {
+        Budget {
+            granted: self.granted.min(requests),
+            ..self
         }
     }
 
@@ -94,8 +101,10 @@ impl Budget {
     }
 }
 
-pub fn first_pass_requests(players: usize) -> u32 {
-    LOOKUPS_PER_BATCH * batches(players) + count(players)
+pub fn first_pass_requests(players: usize, ship_requests: usize) -> u32 {
+    LOOKUPS_PER_BATCH
+        .saturating_mul(batches(players))
+        .saturating_add(count(ship_requests))
 }
 
 fn batches(keys: usize) -> u32 {
@@ -111,35 +120,27 @@ pub struct Claim<K> {
     pub keys: Vec<K>,
     pub requests: u32,
     pub retries: u32,
-    pub charged: u32,
-}
-
-impl<K> Claim<K> {
-    fn of(keys: Vec<K>, requests: u32, retries: u32, scope: Scope) -> Claim<K> {
-        Claim {
-            keys,
-            requests,
-            retries,
-            charged: if scope.charges_budget() { retries } else { 0 },
-        }
-    }
 }
 
 pub fn claim_batched<K>(wanted: Wanted<K>, scope: Scope, budget: Budget) -> Claim<K> {
     let retrying = wanted.iter().any(|(_, ask)| *ask == Ask::Retry);
     let cost = if retrying { batches(wanted.len()) } else { 0 };
-    let affordable = !scope.charges_budget() || cost <= budget.left();
+    let affordable = !scope.limited_by_budget() || cost <= budget.left();
     let keys: Vec<K> = wanted
         .into_iter()
         .filter(|(_, ask)| affordable || *ask == Ask::First)
         .map(|(key, _)| key)
         .collect();
     let requests = batches(keys.len());
-    Claim::of(keys, requests, if affordable { cost } else { 0 }, scope)
+    Claim {
+        keys,
+        requests,
+        retries: if affordable { cost } else { 0 },
+    }
 }
 
 pub fn claim_each<K>(wanted: Wanted<K>, scope: Scope, budget: Budget) -> Claim<K> {
-    let allowance = if scope.charges_budget() {
+    let allowance = if scope.limited_by_budget() {
         usize::try_from(budget.left()).unwrap_or(usize::MAX)
     } else {
         usize::MAX
@@ -158,7 +159,11 @@ pub fn claim_each<K>(wanted: Wanted<K>, scope: Scope, budget: Budget) -> Claim<K
         .chain(retried)
         .collect();
     let requests = count(keys.len());
-    Claim::of(keys, requests, retries, scope)
+    Claim {
+        keys,
+        requests,
+        retries,
+    }
 }
 
 #[cfg(test)]
@@ -236,7 +241,7 @@ mod tests {
         let wanted = players(&[(1, Ask::First), (2, Ask::Retry), (3, Ask::Retry)]);
         let claim = claim_each(wanted, Scope::Automatic, Budget::for_players(24));
         assert_eq!(claim.keys, [1, 2, 3]);
-        assert_eq!((claim.requests, claim.retries, claim.charged), (3, 2, 2));
+        assert_eq!((claim.requests, claim.retries), (3, 2));
     }
 
     #[test]
@@ -246,7 +251,7 @@ mod tests {
         let wanted = players(&[(1, Ask::Retry), (2, Ask::First), (3, Ask::Retry)]);
         let claim = claim_each(wanted, Scope::Automatic, budget);
         assert_eq!(claim.keys, [2, 1]);
-        assert_eq!(claim.charged, 1);
+        assert_eq!(claim.retries, 1);
 
         let spent = budget.spending(1);
         let claim = claim_each(
@@ -258,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_asks_for_everything_without_spending_the_budget() {
+    fn a_refresh_asks_for_everything_even_once_the_budget_is_spent() {
         let spent = Budget::for_players(1).spending(4);
         let claim = claim_each(
             players(&[(1, Ask::Retry), (2, Ask::Retry)]),
@@ -266,11 +271,24 @@ mod tests {
             spent,
         );
         assert_eq!(claim.keys, [1, 2]);
-        assert_eq!((claim.retries, claim.charged), (2, 0));
+        assert_eq!(claim.retries, 2);
 
         let batched = claim_batched(players(&[(1, Ask::Retry)]), Scope::Refresh, spent);
         assert_eq!(batched.keys, [1]);
-        assert_eq!((batched.requests, batched.charged), (1, 0));
+        assert_eq!((batched.requests, batched.retries), (1, 1));
+    }
+
+    #[test]
+    fn the_grant_follows_the_ship_requests_the_first_pass_sends() {
+        assert_eq!(first_pass_requests(24, 20), 23);
+        assert_eq!(first_pass_requests(150, 0), 6);
+    }
+
+    #[test]
+    fn a_lower_grant_never_raises_the_budget() {
+        assert_eq!(Budget::for_players(24).within(23).left(), 23);
+        assert_eq!(Budget::for_players(1).within(23).left(), 4);
+        assert_eq!(Budget::for_players(24).spending(5).within(23).left(), 18);
     }
 
     #[test]
@@ -280,7 +298,7 @@ mod tests {
             .collect();
         let claim = claim_batched(wanted, Scope::Automatic, Budget::for_players(24));
         assert_eq!(claim.keys.len(), 150);
-        assert_eq!((claim.requests, claim.charged), (2, 2));
+        assert_eq!((claim.requests, claim.retries), (2, 2));
     }
 
     #[test]
@@ -292,7 +310,7 @@ mod tests {
             spent,
         );
         assert_eq!(claim.keys, [2]);
-        assert_eq!((claim.requests, claim.retries, claim.charged), (1, 0, 0));
+        assert_eq!((claim.requests, claim.retries), (1, 0));
 
         let nothing = claim_batched(players(&[(1, Ask::Retry)]), Scope::Automatic, spent);
         assert!(nothing.keys.is_empty());

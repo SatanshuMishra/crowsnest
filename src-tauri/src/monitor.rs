@@ -118,6 +118,7 @@ struct Shared {
     heal_task: Mutex<Option<JoinHandle<()>>>,
     refresh_task: Mutex<Option<JoinHandle<()>>>,
     battle_load: Mutex<Option<Arc<BattleLoad>>>,
+    summarised_battle: Mutex<Option<String>>,
     session_cache: Mutex<SessionCache>,
     specs: Arc<SpecCache>,
     skills: SkillCatalogs,
@@ -168,8 +169,64 @@ enum RefreshPlan {
     FillGaps,
 }
 
+impl Progress {
+    fn loading(&self) -> bool {
+        !self.first_pass_done || self.refreshing
+    }
+
+    fn claiming<K>(
+        self,
+        current: bool,
+        choose: impl FnOnce(&Answers, Budget) -> Claim<K>,
+    ) -> (Progress, Vec<K>) {
+        if !current {
+            return (self, Vec::new());
+        }
+        let Claim {
+            keys,
+            requests,
+            retries,
+        } = choose(&self.answers, self.budget);
+        let claimed = Progress {
+            budget: self.budget.spending(retries),
+            tally: self.tally.sending(requests, retries),
+            ..self
+        };
+        (claimed, keys)
+    }
+
+    fn answering(
+        self,
+        humans: &[String],
+        failure: Option<&'static str>,
+        change: impl FnOnce(Answers) -> Answers,
+    ) -> Progress {
+        let answers = change(self.answers);
+        Progress {
+            budget: self.budget.within(answers.first_pass_requests(humans)),
+            tally: self.tally.failing(failure),
+            answers,
+            ..self
+        }
+    }
+}
+
+fn shown_phase(progress: &Progress, battle_live: bool) -> Phase {
+    if progress.loading() {
+        Phase::Loading
+    } else if battle_live {
+        Phase::InBattle
+    } else {
+        Phase::Waiting
+    }
+}
+
+fn summary_due(last_summarised: Option<&str>, battle_id: &str) -> bool {
+    last_summarised != Some(battle_id)
+}
+
 fn refresh_plan(progress: &Progress, same_client: bool) -> RefreshPlan {
-    if !progress.first_pass_done || progress.refreshing {
+    if progress.loading() {
         RefreshPlan::Wait
     } else if !same_client || !progress.answers.roster_loaded() {
         RefreshPlan::Reload
@@ -213,6 +270,7 @@ impl Monitor {
             heal_task: Mutex::new(None),
             refresh_task: Mutex::new(None),
             battle_load: Mutex::new(None),
+            summarised_battle: Mutex::new(None),
             session_cache: Mutex::new(SessionCache::default()),
             specs: Arc::new(SpecCache::default()),
             skills: SkillCatalogs::default(),
@@ -282,7 +340,7 @@ impl Monitor {
                     refreshing: true,
                     ..std::mem::take(&mut *progress)
                 };
-                *progress = self.show(&load, started, Some(Phase::Loading));
+                *progress = self.show(&load, started);
             }
             plan
         };
@@ -508,12 +566,15 @@ impl Monitor {
             }
             ArenaEvent::Ended => {
                 self.0.battle_live.store(false, Ordering::SeqCst);
-                self.update(|snapshot| Snapshot {
-                    phase: Phase::Waiting,
-                    ..snapshot
-                });
-                if let Some(load) = self.current_load() {
-                    load.wake.notify_one();
+                match self.current_load() {
+                    Some(load) => {
+                        self.commit(&load, |progress| progress);
+                        load.wake.notify_one();
+                    }
+                    None => self.update(|snapshot| Snapshot {
+                        phase: Phase::Waiting,
+                        ..snapshot
+                    }),
                 }
             }
         }
@@ -629,7 +690,7 @@ impl Monitor {
         let previous = lock(&self.0.battle_load).take();
         if let Some(load) = previous {
             let mut progress = lock(&load.progress);
-            *progress = log_once(&load, std::mem::take(&mut *progress));
+            *progress = self.log_once(&load, std::mem::take(&mut *progress));
         }
     }
 
@@ -684,14 +745,6 @@ impl Monitor {
         })
     }
 
-    fn settled_phase(&self) -> Phase {
-        if self.0.battle_live.load(Ordering::SeqCst) {
-            Phase::InBattle
-        } else {
-            Phase::Waiting
-        }
-    }
-
     fn is_current(&self, generation: u64) -> bool {
         self.0.generation.load(Ordering::SeqCst) == generation
     }
@@ -730,14 +783,14 @@ impl Monitor {
             let catalog = self
                 .ships(&load.client, &load.arena.client_version, &ship_ids)
                 .await;
-            self.commit(load, None, |progress| Progress {
+            self.commit(load, |progress| Progress {
                 catalog,
                 ..progress
             });
         };
         let expected = async {
             let (expected, expected_notice) = self.expected_values().await;
-            self.commit(load, None, |progress| Progress {
+            self.commit(load, |progress| Progress {
                 expected,
                 expected_notice,
                 ..progress
@@ -761,11 +814,11 @@ impl Monitor {
             healing,
             ..current
         };
-        let shown = self.show(load, settled, Some(self.settled_phase()));
+        let shown = self.show(load, settled);
         *progress = if healing {
             shown
         } else {
-            log_once(load, shown)
+            self.log_once(load, shown)
         };
         healing
     }
@@ -803,7 +856,7 @@ impl Monitor {
             healing: false,
             ..std::mem::take(&mut *progress)
         };
-        *progress = log_once(load, self.show(load, stopped, None));
+        *progress = self.log_once(load, self.show(load, stopped));
         false
     }
 
@@ -817,7 +870,7 @@ impl Monitor {
                     healing: true,
                     ..std::mem::take(&mut *progress)
                 };
-                *progress = self.show(load, healing, None);
+                *progress = self.show(load, healing);
             }
             starts
         };
@@ -835,15 +888,7 @@ impl Monitor {
         let Some(load) = self.current_load() else {
             return;
         };
-        {
-            let mut progress = lock(&load.progress);
-            let phase = if progress.first_pass_done && !progress.refreshing {
-                Phase::InBattle
-            } else {
-                Phase::Loading
-            };
-            *progress = self.show(&load, std::mem::take(&mut *progress), Some(phase));
-        }
+        self.commit(&load, |progress| progress);
         self.ensure_healing(&load);
     }
 
@@ -851,8 +896,7 @@ impl Monitor {
         let monitor = self.clone();
         let task = tauri::async_runtime::spawn(async move {
             monitor.pass_alone(&load, Scope::Refresh).await;
-            let phase = monitor.settled_phase();
-            monitor.commit(&load, Some(phase), |progress| Progress {
+            monitor.commit(&load, |progress| Progress {
                 refreshing: false,
                 ..progress
             });
@@ -943,18 +987,9 @@ impl Monitor {
         choose: impl FnOnce(&Answers, Budget) -> Claim<K>,
     ) -> Vec<K> {
         let mut progress = lock(&load.progress);
-        let current = std::mem::take(&mut *progress);
-        let Claim {
-            keys,
-            requests,
-            retries,
-            charged,
-        } = choose(&current.answers, current.budget);
-        *progress = Progress {
-            budget: current.budget.spending(charged),
-            tally: current.tally.sending(requests, retries),
-            ..current
-        };
+        let (claimed, keys) =
+            std::mem::take(&mut *progress).claiming(self.is_current(load.generation), choose);
+        *progress = claimed;
         keys
     }
 
@@ -964,25 +999,18 @@ impl Monitor {
         failure: Option<&'static str>,
         change: impl FnOnce(Answers) -> Answers,
     ) {
-        self.commit(load, None, |progress| Progress {
-            tally: progress.tally.failing(failure),
-            answers: change(progress.answers),
-            ..progress
+        self.commit(load, |progress| {
+            progress.answering(&load.humans, failure, change)
         });
     }
 
-    fn commit(
-        &self,
-        load: &BattleLoad,
-        phase: Option<Phase>,
-        change: impl FnOnce(Progress) -> Progress,
-    ) {
+    fn commit(&self, load: &BattleLoad, change: impl FnOnce(Progress) -> Progress) {
         let mut progress = lock(&load.progress);
         let changed = change(std::mem::take(&mut *progress));
-        *progress = self.show(load, changed, phase);
+        *progress = self.show(load, changed);
     }
 
-    fn show(&self, load: &BattleLoad, progress: Progress, phase: Option<Phase>) -> Progress {
+    fn show(&self, load: &BattleLoad, progress: Progress) -> Progress {
         let View { battle, gaps } = self.view(load, &progress);
         let progress = Progress {
             tally: progress
@@ -996,13 +1024,31 @@ impl Monitor {
             let shown = keep_divisions(snapshot.battle.as_ref(), battle);
             let battle = keep_filled_rows(snapshot.battle.as_ref(), shown);
             Snapshot {
-                phase: phase.unwrap_or(snapshot.phase),
+                phase: shown_phase(&progress, self.0.battle_live.load(Ordering::SeqCst)),
                 battle: Some(battle),
                 notice,
                 ..snapshot
             }
         });
         progress
+    }
+
+    fn log_once(&self, load: &BattleLoad, progress: Progress) -> Progress {
+        if progress.logged {
+            return progress;
+        }
+        let mut summarised = lock(&self.0.summarised_battle);
+        if summary_due(summarised.as_deref(), &load.battle_id) {
+            log::info!(
+                "{}",
+                report::summary(load.humans.len(), &progress.tally, progress.gaps)
+            );
+            *summarised = Some(load.battle_id.clone());
+        }
+        Progress {
+            logged: true,
+            ..progress
+        }
     }
 
     fn view(&self, load: &BattleLoad, progress: &Progress) -> View {
@@ -1182,20 +1228,6 @@ fn battle_notice(load: &BattleLoad, progress: &Progress) -> Option<Notice> {
         .or_else(|| load.region_notice.clone())
         .or_else(|| report::gap_notice(progress.gaps, progress.healing))
         .or_else(|| progress.expected_notice.clone())
-}
-
-fn log_once(load: &BattleLoad, progress: Progress) -> Progress {
-    if progress.logged {
-        return progress;
-    }
-    log::info!(
-        "{}",
-        report::summary(load.humans.len(), &progress.tally, progress.gaps)
-    );
-    Progress {
-        logged: true,
-        ..progress
-    }
 }
 
 fn failure_of<T>(outcome: &Result<T, WgError>, what: &str) -> Option<&'static str> {
@@ -2451,6 +2483,122 @@ mod tests {
             refresh_plan(&settled_progress(), false),
             RefreshPlan::Reload
         );
+    }
+
+    fn seen_only() -> Vec<String> {
+        vec!["Seen".to_owned()]
+    }
+
+    fn ship_statistics_failed() -> Answers {
+        Answers::default()
+            .with_names(&seen_only(), Ok(HashMap::from([("Seen".to_owned(), 5)])))
+            .with_accounts(&[5], Ok(visible_roster().accounts))
+            .with_clans(&[5], Ok(HashMap::new()))
+            .with_ship_stats(5, Err(WgError::TimedOut))
+    }
+
+    fn refresh_ships(answers: &Answers, budget: Budget) -> Claim<u64> {
+        heal::claim_each(answers.ships_wanted(Scope::Refresh), Scope::Refresh, budget)
+    }
+
+    #[test]
+    fn a_refresh_spends_the_budget_so_healing_stops_yet_the_refresh_still_asks() {
+        let nearly_spent = Progress {
+            answers: ship_statistics_failed(),
+            budget: Budget::for_players(1).spending(3),
+            ..settled_progress()
+        };
+        assert!(
+            nearly_spent
+                .answers
+                .has_automatic_work(&seen_only(), nearly_spent.budget)
+        );
+        let (refreshed, asked) = nearly_spent.claiming(true, refresh_ships);
+        assert_eq!(asked, [5]);
+        assert_eq!(refreshed.budget.left(), 0);
+        assert!(
+            !refreshed
+                .answers
+                .has_automatic_work(&seen_only(), refreshed.budget)
+        );
+        let (_, asked_again) = refreshed.claiming(true, refresh_ships);
+        assert_eq!(asked_again, [5]);
+    }
+
+    #[test]
+    fn a_replaced_load_claims_nothing_and_spends_nothing() {
+        let progress = Progress {
+            answers: ship_statistics_failed(),
+            budget: Budget::for_players(1),
+            ..settled_progress()
+        };
+        let (after, asked) = progress.claiming(false, refresh_ships);
+        assert!(asked.is_empty());
+        assert_eq!(after.budget, Budget::for_players(1));
+        assert_eq!(after.tally, Tally::default());
+    }
+
+    #[test]
+    fn accounts_that_hide_their_statistics_lower_the_budget_and_nothing_raises_it() {
+        let players = vec!["Seen".to_owned(), "Shy".to_owned()];
+        let shy = AccountRecord {
+            account_id: 6,
+            hidden: true,
+            created_at: None,
+            blocks: pvp_only(battles(10, 5)),
+        };
+        let accounts: HashMap<u64, AccountRecord> = visible_roster()
+            .accounts
+            .into_iter()
+            .chain([(6, shy)])
+            .collect();
+        let named = Progress {
+            budget: Budget::for_players(2),
+            ..Progress::default()
+        }
+        .answering(&players, None, |answers| {
+            answers.with_names(
+                &players,
+                Ok(HashMap::from([("Seen".into(), 5), ("Shy".into(), 6)])),
+            )
+        });
+        assert_eq!(named.budget.left(), 5);
+        let known = named.answering(&players, None, |answers| {
+            answers.with_accounts(&[5, 6], Ok(accounts.clone()))
+        });
+        assert_eq!(known.budget.left(), 4);
+        let never_raised = Progress {
+            budget: Budget::for_players(0),
+            ..Progress::default()
+        }
+        .answering(&players, None, |answers| {
+            answers.with_accounts(&[5, 6], Ok(accounts))
+        });
+        assert_eq!(never_raised.budget.left(), 0);
+    }
+
+    #[test]
+    fn the_phase_stays_loading_while_the_first_pass_or_a_refresh_runs_even_after_the_battle_ends() {
+        assert_eq!(shown_phase(&Progress::default(), false), Phase::Loading);
+        assert_eq!(shown_phase(&Progress::default(), true), Phase::Loading);
+        let refreshing = Progress {
+            refreshing: true,
+            ..settled_progress()
+        };
+        assert_eq!(shown_phase(&refreshing, false), Phase::Loading);
+    }
+
+    #[test]
+    fn a_settled_load_shows_the_battle_while_live_and_waits_once_it_ends() {
+        assert_eq!(shown_phase(&settled_progress(), true), Phase::InBattle);
+        assert_eq!(shown_phase(&settled_progress(), false), Phase::Waiting);
+    }
+
+    #[test]
+    fn a_battle_already_summarised_is_not_summarised_again() {
+        assert!(summary_due(None, "battle"));
+        assert!(!summary_due(Some("battle"), "battle"));
+        assert!(summary_due(Some("battle"), "next battle"));
     }
 
     #[test]

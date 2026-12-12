@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 use futures::stream::{self, StreamExt};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Notify;
 
 use crate::arena::division::{self, Divisions, SpecCache};
 use crate::arena::watch::{ArenaEvent, ArenaWatcher};
@@ -24,11 +26,20 @@ use crate::rating::expected::ExpectedValues;
 use crate::rating::pr;
 use crate::settings::Settings;
 use crate::wg::catalog::ShipCatalog;
-use crate::wg::client::{AccountRecord, ShipRecord, WgClient, WgError, is_transient, retry_while};
+use crate::wg::client::{AccountRecord, ShipRecord, WgClient, WgError};
+
+mod answers;
+mod cache;
+mod heal;
+mod report;
+
+use answers::{Answers, Standing};
+use cache::{CacheKey, SessionCache};
+use heal::{ANSWER_RETRIES, Ask, Budget, Claim, Scope};
+use report::{Gaps, Tally};
 
 pub const SNAPSHOT_EVENT: &str = "snapshot";
 const SHIP_STATS_CONCURRENCY: usize = 4;
-const ROSTER_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 const EXPECTED_VALUES_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const EXPECTED_VALUES_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 const SUPERVISE_INTERVAL: Duration = Duration::from_secs(5);
@@ -95,6 +106,10 @@ struct Shared {
     battle_live: AtomicBool,
     load_task: Mutex<Option<JoinHandle<()>>>,
     division_task: Mutex<Option<JoinHandle<()>>>,
+    heal_task: Mutex<Option<JoinHandle<()>>>,
+    refresh_task: Mutex<Option<JoinHandle<()>>>,
+    battle_load: Mutex<Option<Arc<BattleLoad>>>,
+    session_cache: Mutex<SessionCache>,
     specs: Arc<SpecCache>,
     skills: SkillCatalogs,
     captains: CaptainReader,
@@ -102,6 +117,61 @@ struct Shared {
     client: Mutex<Option<SharedClient>>,
     catalog: tokio::sync::Mutex<CatalogCache>,
     expected: tokio::sync::Mutex<ExpectedCache>,
+}
+
+struct BattleLoad {
+    generation: u64,
+    battle_id: String,
+    humans: Vec<String>,
+    planned: Option<StatMode>,
+    client: WgClient,
+    application_id: String,
+    region_notice: Option<Notice>,
+    own_application_id: bool,
+    after_reload: bool,
+    seed: u64,
+    started: Instant,
+    wake: Notify,
+    passes: tokio::sync::Mutex<()>,
+    progress: Mutex<Progress>,
+    arena: ArenaInfo,
+}
+
+#[derive(Default)]
+struct Progress {
+    first_pass_done: bool,
+    healing: bool,
+    refreshing: bool,
+    logged: bool,
+    answers: Answers,
+    catalog: ShipCatalog,
+    expected: Option<ExpectedValues>,
+    expected_notice: Option<Notice>,
+    budget: Budget,
+    tally: Tally,
+    gaps: Gaps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshPlan {
+    Wait,
+    Reload,
+    FillGaps,
+}
+
+fn refresh_plan(progress: &Progress, same_client: bool) -> RefreshPlan {
+    if !progress.first_pass_done || progress.refreshing {
+        RefreshPlan::Wait
+    } else if !same_client || !progress.answers.roster_loaded() {
+        RefreshPlan::Reload
+    } else {
+        RefreshPlan::FillGaps
+    }
+}
+
+struct View {
+    battle: Battle,
+    gaps: Gaps,
 }
 
 struct CaptainSources {
@@ -131,6 +201,10 @@ impl Monitor {
             battle_live: AtomicBool::new(false),
             load_task: Mutex::new(None),
             division_task: Mutex::new(None),
+            heal_task: Mutex::new(None),
+            refresh_task: Mutex::new(None),
+            battle_load: Mutex::new(None),
+            session_cache: Mutex::new(SessionCache::default()),
             specs: Arc::new(SpecCache::default()),
             skills: SkillCatalogs::default(),
             captains: CaptainReader::default(),
@@ -174,9 +248,39 @@ impl Monitor {
     }
 
     pub fn refresh(&self) {
-        let current = self.snapshot();
-        if let Some(battle) = current.battle {
-            self.begin_battle(battle.arena);
+        let Snapshot {
+            battle, install, ..
+        } = self.snapshot();
+        let Some(shown) = battle else {
+            return;
+        };
+        let Some(load) = self
+            .current_load()
+            .filter(|load| load.battle_id == shown.id)
+        else {
+            self.begin_battle(shown.arena);
+            return;
+        };
+        let settings = self.settings();
+        let (region, _) = resolved_region(install.as_ref(), &settings);
+        let same_client = region.unwrap_or(Region::Eu) == load.client.region()
+            && settings.effective_application_id().as_deref() == Some(load.application_id.as_str());
+        let plan = {
+            let mut progress = lock(&load.progress);
+            let plan = refresh_plan(&progress, same_client);
+            if plan == RefreshPlan::FillGaps {
+                let started = Progress {
+                    refreshing: true,
+                    ..std::mem::take(&mut *progress)
+                };
+                *progress = self.show(&load, started, Some(Phase::Loading));
+            }
+            plan
+        };
+        match plan {
+            RefreshPlan::Wait => {}
+            RefreshPlan::Reload => self.begin_battle(load.arena.clone()),
+            RefreshPlan::FillGaps => self.fill_gaps(load),
         }
     }
 
@@ -386,8 +490,12 @@ impl Monitor {
     fn on_arena(&self, event: ArenaEvent) {
         match event {
             ArenaEvent::Started(arena) => {
-                self.0.battle_live.store(true, Ordering::SeqCst);
-                self.begin_battle(arena);
+                let was_live = self.0.battle_live.swap(true, Ordering::SeqCst);
+                if !self.shows_battle(&arena.fingerprint()) {
+                    self.begin_battle(arena);
+                } else if !was_live {
+                    self.resume();
+                }
             }
             ArenaEvent::Ended => {
                 self.0.battle_live.store(false, Ordering::SeqCst);
@@ -395,6 +503,9 @@ impl Monitor {
                     phase: Phase::Waiting,
                     ..snapshot
                 });
+                if let Some(load) = self.current_load() {
+                    load.wake.notify_one();
+                }
             }
         }
     }
@@ -407,10 +518,7 @@ impl Monitor {
         self.abort_load();
         let generation = self.0.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let install = lock(&self.0.snapshot).install.clone();
-        let install_region = install
-            .as_ref()
-            .and_then(|install| config::active_region(&install.root).or(install.region));
-        let region = settings.region_override.or(install_region);
+        let (region, install_region) = resolved_region(install.as_ref(), &settings);
         let region_notice = region.is_none().then(|| {
             notice(
                 NoticeLevel::Warning,
@@ -418,11 +526,12 @@ impl Monitor {
             )
         });
         let region = region.unwrap_or(Region::Eu);
+        let planned = modes::planned_mode(&arena.match_group, &arena.game_type);
 
         let placeholder = assemble_battle(
             &arena,
             Some(region),
-            modes::tentative_source(modes::planned_mode(&arena.match_group, &arena.game_type)),
+            modes::tentative_source(planned),
             &ShipCatalog::default(),
             None,
             |vehicle| {
@@ -433,23 +542,20 @@ impl Monitor {
                 }
             },
         );
-        let live = self.0.battle_live.load(Ordering::SeqCst);
-        let reveal = reveal_for(self.snapshot().battle.as_ref(), &placeholder.id);
-        self.update(|snapshot| Snapshot {
-            phase: match (reveal, live) {
-                (Reveal::WhenComplete, _) | (Reveal::AsTheyArrive, true) => Phase::Loading,
-                (Reveal::AsTheyArrive, false) => snapshot.phase,
-            },
-            connected: snapshot.connected,
-            install: snapshot.install.map(|install| GameInstall {
-                region: install_region.or(install.region),
-                ..install
-            }),
-            battle: match reveal {
-                Reveal::AsTheyArrive => Some(keep_divisions(snapshot.battle.as_ref(), placeholder)),
-                Reveal::WhenComplete => snapshot.battle,
-            },
-            notice: region_notice.clone(),
+        let after_reload = shows_loaded_stats(self.snapshot().battle.as_ref(), &placeholder.id);
+        self.update(|snapshot| {
+            let shown = keep_divisions(snapshot.battle.as_ref(), placeholder);
+            let battle = keep_filled_rows(snapshot.battle.as_ref(), shown);
+            Snapshot {
+                phase: Phase::Loading,
+                connected: snapshot.connected,
+                install: snapshot.install.map(|install| GameInstall {
+                    region: install_region.or(install.region),
+                    ..install
+                }),
+                battle: Some(battle),
+                notice: region_notice.clone(),
+            }
         });
 
         let replays_dir = settings
@@ -471,29 +577,50 @@ impl Monitor {
             self.prepare_skills(install.root.clone(), arena.client_version.clone());
         }
 
-        let own_application_id = settings.has_own_application_id();
-        let client = self.client_for(region, application_id);
+        let humans = human_names(&arena);
+        let load = Arc::new(BattleLoad {
+            generation,
+            battle_id: arena.fingerprint(),
+            planned,
+            client: self.client_for(region, application_id.clone()),
+            application_id,
+            region_notice,
+            own_application_id: settings.has_own_application_id(),
+            after_reload,
+            seed: RandomState::new().hash_one(generation),
+            started: Instant::now(),
+            wake: Notify::new(),
+            passes: tokio::sync::Mutex::new(()),
+            progress: Mutex::new(Progress {
+                budget: Budget::for_players(humans.len()),
+                ..Progress::default()
+            }),
+            humans,
+            arena,
+        });
+        *lock(&self.0.battle_load) = Some(Arc::clone(&load));
         let monitor = self.clone();
         let task = tauri::async_runtime::spawn(async move {
-            monitor
-                .load_battle(
-                    generation,
-                    client,
-                    arena,
-                    region_notice,
-                    own_application_id,
-                    reveal,
-                )
-                .await;
+            monitor.load_battle(&load).await;
         });
         *lock(&self.0.load_task) = Some(task);
     }
 
     fn abort_load(&self) {
-        for slot in [&self.0.load_task, &self.0.division_task] {
+        for slot in [
+            &self.0.load_task,
+            &self.0.division_task,
+            &self.0.heal_task,
+            &self.0.refresh_task,
+        ] {
             if let Some(task) = lock(slot).take() {
                 task.abort();
             }
+        }
+        let previous = lock(&self.0.battle_load).take();
+        if let Some(load) = previous {
+            let mut progress = lock(&load.progress);
+            *progress = log_once(&load, std::mem::take(&mut *progress));
         }
     }
 
@@ -560,162 +687,381 @@ impl Monitor {
         self.0.generation.load(Ordering::SeqCst) == generation
     }
 
-    async fn load_battle(
-        &self,
-        generation: u64,
-        client: WgClient,
-        arena: ArenaInfo,
-        region_notice: Option<Notice>,
-        own_application_id: bool,
-        reveal: Reveal,
-    ) {
-        let started = Instant::now();
-        let region = client.region();
-        let planned = modes::planned_mode(&arena.match_group, &arena.game_type);
-        let ship_ids: Vec<u64> = arena
+    fn current_load(&self) -> Option<Arc<BattleLoad>> {
+        lock(&self.0.battle_load).clone()
+    }
+
+    fn shows_battle(&self, battle_id: &str) -> bool {
+        lock(&self.0.snapshot)
+            .battle
+            .as_ref()
+            .is_some_and(|battle| battle.id == battle_id)
+    }
+
+    fn is_live(&self, load: &BattleLoad) -> bool {
+        self.is_current(load.generation) && self.0.battle_live.load(Ordering::SeqCst)
+    }
+
+    fn heals(&self, load: &BattleLoad, progress: &Progress) -> bool {
+        self.is_live(load)
+            && progress
+                .answers
+                .has_automatic_work(&load.humans, progress.budget)
+    }
+
+    async fn load_battle(&self, load: &BattleLoad) {
+        let ship_ids: Vec<u64> = load
+            .arena
             .vehicles
             .iter()
             .filter(|vehicle| !vehicle.is_bot())
             .map(|vehicle| vehicle.ship_id)
             .collect();
-        let catalog = self.ships(&client, &arena.client_version, &ship_ids).await;
-        if !self.is_current(generation) {
-            return;
-        }
-
-        let battle_with =
-            |roster: &Roster, ships: &ShipResults, expected: Option<&ExpectedValues>| {
-                let source = roster.source(planned);
-                let expected = rated_against(source, expected);
-                with_clans(
-                    assemble_battle(
-                        &arena,
-                        Some(region),
-                        source,
-                        &catalog,
-                        expected,
-                        |vehicle| roster.stats_for(vehicle, ships, expected, source.mode),
-                    ),
-                    roster,
-                )
-            };
-        let show = |battle: Battle| {
-            self.update_current(generation, |snapshot| Snapshot {
-                battle: Some(keep_divisions(snapshot.battle.as_ref(), battle)),
-                ..snapshot
+        let catalog = async {
+            let catalog = self
+                .ships(&load.client, &load.arena.client_version, &ship_ids)
+                .await;
+            self.commit(load, None, |progress| Progress {
+                catalog,
+                ..progress
             });
         };
-
-        let roster_then_accounts = async {
-            let roster = self
-                .fetch_roster_patiently(generation, &client, &arena, planned)
-                .await;
-            if let Ok(roster) = &roster {
-                let accounts_only = (reveal == Reveal::AsTheyArrive)
-                    .then(|| battle_with(roster, &ShipResults::default(), None));
-                self.update_current(generation, |snapshot| Snapshot {
-                    battle: accounts_only
-                        .map(|battle| keep_divisions(snapshot.battle.as_ref(), battle))
-                        .or(snapshot.battle),
-                    notice: region_notice.clone(),
-                    ..snapshot
-                });
-            }
-            roster
+        let expected = async {
+            let (expected, expected_notice) = self.expected_values().await;
+            self.commit(load, None, |progress| Progress {
+                expected,
+                expected_notice,
+                ..progress
+            });
         };
-        let (roster, (expected, expected_notice)) =
-            futures::join!(roster_then_accounts, self.expected_values());
-        if !self.is_current(generation) {
-            return;
-        }
-        let roster = match roster {
-            Ok(roster) => roster,
-            Err(error) => {
-                log::warn!(
-                    "could not load the roster after {:.1} s: {error}",
-                    started.elapsed().as_secs_f64()
-                );
-                let reason = error.to_string();
-                let failed = assemble_battle(
-                    &arena,
-                    Some(region),
-                    modes::tentative_source(planned),
-                    &catalog,
-                    None,
-                    |vehicle| {
-                        if vehicle.is_bot() {
-                            PlayerStats::Bot
-                        } else {
-                            PlayerStats::Failed {
-                                reason: reason.clone(),
-                            }
-                        }
-                    },
-                );
-                let message = roster_failure_message(&error, own_application_id);
-                let phase = self.settled_phase();
-                self.update_current(generation, |snapshot| Snapshot {
-                    phase,
-                    battle: shown_after_failure(reveal, snapshot.battle, failed),
-                    notice: Some(roster_failure_notice(reveal, &message)),
-                    ..snapshot
-                });
+        let players = async {
+            self.pass_alone(load, Scope::Automatic).await;
+            if self.finish_first_pass(load) {
+                self.heal(load).await;
+            }
+        };
+        futures::join!(catalog, expected, players);
+    }
+
+    fn finish_first_pass(&self, load: &BattleLoad) -> bool {
+        let mut progress = lock(&load.progress);
+        let current = std::mem::take(&mut *progress);
+        let healing = self.heals(load, &current);
+        let settled = Progress {
+            first_pass_done: true,
+            healing,
+            ..current
+        };
+        let shown = self.show(load, settled, Some(self.settled_phase()));
+        *progress = if healing {
+            shown
+        } else {
+            log_once(load, shown)
+        };
+        healing
+    }
+
+    async fn heal(&self, load: &BattleLoad) {
+        for attempt in 0.. {
+            if !self.healing_continues(load) {
                 return;
             }
-        };
-
-        let ship_blocks = modes::splits(roster.source(planned).mode).blocks();
-        let ships = fetch_ship_records(&client, &roster, &ship_blocks, |partial| {
-            if reveal == Reveal::AsTheyArrive {
-                show(battle_with(&roster, partial, expected.as_ref()));
+            self.rest(load, heal::healing_delay(attempt, load.seed))
+                .await;
+            if !self.healing_continues(load) {
+                return;
             }
-        })
-        .await;
-        if !self.is_current(generation) {
-            return;
+            self.pass_alone(load, Scope::Automatic).await;
         }
-        log::info!(
-            "loaded statistics for {} players in {:.1} s; ship statistics failed for {}",
-            ship_ids.len(),
-            started.elapsed().as_secs_f64(),
-            ships.failed.len()
-        );
+    }
 
-        let complete = battle_with(&roster, &ships, expected.as_ref());
-        let phase = self.settled_phase();
-        self.update_current(generation, |snapshot| Snapshot {
-            phase,
-            battle: Some(keep_divisions(snapshot.battle.as_ref(), complete)),
-            notice: region_notice
-                .or(ship_stats_notice(&ships))
-                .or(expected_notice),
-            ..snapshot
+    async fn rest(&self, load: &BattleLoad, delay: Duration) {
+        let deadline = tokio::time::Instant::now() + delay;
+        while tokio::time::Instant::now() < deadline && self.is_live(load) {
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => {}
+                () = load.wake.notified() => {}
+            }
+        }
+    }
+
+    fn healing_continues(&self, load: &BattleLoad) -> bool {
+        let mut progress = lock(&load.progress);
+        if self.heals(load, &progress) {
+            return true;
+        }
+        let stopped = Progress {
+            healing: false,
+            ..std::mem::take(&mut *progress)
+        };
+        *progress = log_once(load, self.show(load, stopped, None));
+        false
+    }
+
+    fn ensure_healing(&self, load: &Arc<BattleLoad>) {
+        let starts = {
+            let mut progress = lock(&load.progress);
+            let starts =
+                progress.first_pass_done && !progress.healing && self.heals(load, &progress);
+            if starts {
+                let healing = Progress {
+                    healing: true,
+                    ..std::mem::take(&mut *progress)
+                };
+                *progress = self.show(load, healing, None);
+            }
+            starts
+        };
+        if starts {
+            let monitor = self.clone();
+            let load = Arc::clone(load);
+            let task = tauri::async_runtime::spawn(async move {
+                monitor.heal(&load).await;
+            });
+            *lock(&self.0.heal_task) = Some(task);
+        }
+    }
+
+    fn resume(&self) {
+        let Some(load) = self.current_load() else {
+            return;
+        };
+        {
+            let mut progress = lock(&load.progress);
+            let phase = if progress.first_pass_done && !progress.refreshing {
+                Phase::InBattle
+            } else {
+                Phase::Loading
+            };
+            *progress = self.show(&load, std::mem::take(&mut *progress), Some(phase));
+        }
+        self.ensure_healing(&load);
+    }
+
+    fn fill_gaps(&self, load: Arc<BattleLoad>) {
+        let monitor = self.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            monitor.pass_alone(&load, Scope::Refresh).await;
+            let phase = monitor.settled_phase();
+            monitor.commit(&load, Some(phase), |progress| Progress {
+                refreshing: false,
+                ..progress
+            });
+            monitor.ensure_healing(&load);
+        });
+        *lock(&self.0.refresh_task) = Some(task);
+    }
+
+    async fn pass_alone(&self, load: &BattleLoad, scope: Scope) {
+        let _turn = load.passes.lock().await;
+        self.pass(load, scope).await;
+    }
+
+    async fn pass(&self, load: &BattleLoad, scope: Scope) {
+        self.ask_names(load, scope).await;
+        futures::join!(self.ask_clans(load, scope), async {
+            self.ask_accounts(load, scope).await;
+            self.ask_ships(load, scope).await;
         });
     }
 
-    async fn fetch_roster_patiently(
-        &self,
-        generation: u64,
-        client: &WgClient,
-        arena: &ArenaInfo,
-        planned: Option<StatMode>,
-    ) -> Result<Roster, WgError> {
-        retry_while(
-            &ROSTER_RETRY_DELAYS,
-            is_transient,
-            |error, delay| {
-                log::warn!(
-                    "could not load the roster ({error}); trying again in {} s",
-                    delay.as_secs()
-                );
-                self.update_current(generation, |snapshot| Snapshot {
-                    notice: Some(notice(NoticeLevel::Info, ROSTER_RETRYING.to_owned())),
-                    ..snapshot
+    async fn ask_names(&self, load: &BattleLoad, scope: Scope) {
+        let names = self.claim(load, |answers, budget| {
+            heal::claim_batched(answers.names_wanted(&load.humans, scope), scope, budget)
+        });
+        if names.is_empty() {
+            return;
+        }
+        let outcome = load.client.account_ids(&names).await;
+        let failure = failure_of(&outcome, "player names");
+        self.answer(load, failure, |answers| answers.with_names(&names, outcome));
+    }
+
+    async fn ask_accounts(&self, load: &BattleLoad, scope: Scope) {
+        let ids = self.claim(load, |answers, budget| {
+            heal::claim_batched(answers.accounts_wanted(scope), scope, budget)
+        });
+        if ids.is_empty() {
+            return;
+        }
+        let outcome = load
+            .client
+            .accounts(&ids, &modes::account_blocks(load.planned))
+            .await;
+        let failure = failure_of(&outcome, "account statistics");
+        self.answer(load, failure, |answers| {
+            answers.with_accounts(&ids, outcome)
+        });
+    }
+
+    async fn ask_clans(&self, load: &BattleLoad, scope: Scope) {
+        let ids = self.claim(load, |answers, budget| {
+            heal::claim_batched(answers.clans_wanted(scope), scope, budget)
+        });
+        if ids.is_empty() {
+            return;
+        }
+        let outcome = load.client.clan_tags(&ids).await;
+        let failure = failure_of(&outcome, "clan tags");
+        self.answer(load, failure, |answers| answers.with_clans(&ids, outcome));
+    }
+
+    async fn ask_ships(&self, load: &BattleLoad, scope: Scope) {
+        let mode = lock(&load.progress).answers.source(load.planned).mode;
+        let blocks = modes::splits(mode).blocks();
+        let blocks = blocks.as_slice();
+        let ids = self.claim(load, |answers, budget| {
+            heal::claim_each(answers.ships_wanted(scope), scope, budget)
+        });
+        stream::iter(ids)
+            .map(|account_id| async move {
+                (account_id, load.client.ship_stats(account_id, blocks).await)
+            })
+            .buffer_unordered(SHIP_STATS_CONCURRENCY)
+            .for_each(|(account_id, outcome)| {
+                let failure = failure_of(&outcome, "ship statistics for one player");
+                self.answer(load, failure, |answers| {
+                    answers.with_ship_stats(account_id, outcome)
                 });
-            },
-            || fetch_roster(client, arena, planned),
-        )
-        .await
+                std::future::ready(())
+            })
+            .await;
+    }
+
+    fn claim<K>(
+        &self,
+        load: &BattleLoad,
+        choose: impl FnOnce(&Answers, Budget) -> Claim<K>,
+    ) -> Vec<K> {
+        let mut progress = lock(&load.progress);
+        let current = std::mem::take(&mut *progress);
+        let Claim {
+            keys,
+            requests,
+            retries,
+            charged,
+        } = choose(&current.answers, current.budget);
+        *progress = Progress {
+            budget: current.budget.spending(charged),
+            tally: current.tally.sending(requests, retries),
+            ..current
+        };
+        keys
+    }
+
+    fn answer(
+        &self,
+        load: &BattleLoad,
+        failure: Option<&'static str>,
+        change: impl FnOnce(Answers) -> Answers,
+    ) {
+        self.commit(load, None, |progress| Progress {
+            tally: progress.tally.failing(failure),
+            answers: change(progress.answers),
+            ..progress
+        });
+    }
+
+    fn commit(
+        &self,
+        load: &BattleLoad,
+        phase: Option<Phase>,
+        change: impl FnOnce(Progress) -> Progress,
+    ) {
+        let mut progress = lock(&load.progress);
+        let changed = change(std::mem::take(&mut *progress));
+        *progress = self.show(load, changed, phase);
+    }
+
+    fn show(&self, load: &BattleLoad, progress: Progress, phase: Option<Phase>) -> Progress {
+        let View { battle, gaps } = self.view(load, &progress);
+        let progress = Progress {
+            tally: progress
+                .tally
+                .noting_full(gaps.full(), load.started.elapsed()),
+            gaps,
+            ..progress
+        };
+        let notice = battle_notice(load, &progress);
+        self.update_current(load.generation, |snapshot| {
+            let shown = keep_divisions(snapshot.battle.as_ref(), battle);
+            let battle = keep_filled_rows(snapshot.battle.as_ref(), shown);
+            Snapshot {
+                phase: phase.unwrap_or(snapshot.phase),
+                battle: Some(battle),
+                notice,
+                ..snapshot
+            }
+        });
+        progress
+    }
+
+    fn view(&self, load: &BattleLoad, progress: &Progress) -> View {
+        let answers = &progress.answers;
+        let source = answers.source(load.planned);
+        let expected = rated_against(source, progress.expected.as_ref());
+        let region = load.client.region();
+        let now = Instant::now();
+        let humans: Vec<(&ArenaVehicle, Standing, CacheKey)> = load
+            .arena
+            .vehicles
+            .iter()
+            .filter(|vehicle| !vehicle.is_bot())
+            .map(|vehicle| {
+                let key = CacheKey::new(&vehicle.name, vehicle.ship_id, source.mode, region);
+                (vehicle, answers.standing(vehicle), key)
+            })
+            .collect();
+        let rows: HashMap<&str, (PlayerStats, bool)> = {
+            let mut cache = lock(&self.0.session_cache);
+            let rows: HashMap<&str, (PlayerStats, bool)> = humans
+                .iter()
+                .map(|(vehicle, standing, key)| {
+                    let cached = if standing.lacks_statistics() {
+                        cache.get(key, now).cloned()
+                    } else {
+                        None
+                    };
+                    let row = match cached {
+                        Some(stats) => (stats, true),
+                        None => (answers.row(vehicle, expected, source.mode), false),
+                    };
+                    (vehicle.name.as_str(), row)
+                })
+                .collect();
+            let finished: Vec<(CacheKey, PlayerStats)> = humans
+                .iter()
+                .filter(|(_, standing, _)| *standing == Standing::Filled)
+                .filter_map(|(vehicle, _, key)| {
+                    rows.get(vehicle.name.as_str())
+                        .filter(|(stats, _)| is_finished(stats))
+                        .map(|(stats, _)| (key.clone(), stats.clone()))
+                })
+                .collect();
+            *cache = std::mem::take(&mut *cache).storing(finished, now);
+            rows
+        };
+        let gaps = Gaps::of(humans.iter().map(|(vehicle, standing, _)| {
+            let cached = rows
+                .get(vehicle.name.as_str())
+                .is_some_and(|(_, cached)| *cached);
+            (*standing, cached)
+        }));
+        let battle = with_clans(
+            assemble_battle(
+                &load.arena,
+                Some(region),
+                source,
+                &progress.catalog,
+                expected,
+                |vehicle| {
+                    rows.get(vehicle.name.as_str())
+                        .map_or(PlayerStats::Bot, |(stats, _)| stats.clone())
+                },
+            ),
+            &answers.roster,
+        );
+        View { battle, gaps }
     }
 
     async fn ships(&self, client: &WgClient, game_version: &str, required: &[u64]) -> ShipCatalog {
@@ -782,16 +1128,12 @@ impl Monitor {
         still_wanted: impl FnOnce() -> bool,
         change: impl FnOnce(Snapshot) -> Snapshot,
     ) {
-        let next = {
-            let mut guard = lock(&self.0.snapshot);
-            if !still_wanted() {
-                return;
-            }
-            let next = change(guard.clone());
-            *guard = next.clone();
-            next
-        };
-        if let Err(error) = self.0.app.emit(SNAPSHOT_EVENT, next) {
+        let mut guard = lock(&self.0.snapshot);
+        if !still_wanted() {
+            return;
+        }
+        *guard = change(guard.clone());
+        if let Err(error) = self.0.app.emit(SNAPSHOT_EVENT, &*guard) {
             log::warn!("could not send the snapshot to the window: {error}");
         }
     }
@@ -808,16 +1150,71 @@ fn roster_failure_message(error: &WgError, own_application_id: bool) -> String {
     }
 }
 
-const ROSTER_RETRYING: &str = "Wargaming is having trouble answering. Trying again.";
 const FROM_BEFORE_THE_REFRESH: &str = "The statistics shown are from before the refresh.";
 const NO_BATTLE: &str = "No battle is running.";
 
-fn roster_failure_notice(reveal: Reveal, message: &str) -> Notice {
-    let message = match reveal {
-        Reveal::AsTheyArrive => message.to_owned(),
-        Reveal::WhenComplete => format!("{} {FROM_BEFORE_THE_REFRESH}", as_sentence(message)),
+fn roster_failure_notice(after_reload: bool, message: &str) -> Notice {
+    let message = if after_reload {
+        format!("{} {FROM_BEFORE_THE_REFRESH}", as_sentence(message))
+    } else {
+        message.to_owned()
     };
     notice(NoticeLevel::Error, message)
+}
+
+fn battle_notice(load: &BattleLoad, progress: &Progress) -> Option<Notice> {
+    if !progress.first_pass_done {
+        return load.region_notice.clone();
+    }
+    let roster_failure = progress.answers.roster_failure().map(|error| {
+        roster_failure_notice(
+            load.after_reload,
+            &roster_failure_message(error, load.own_application_id),
+        )
+    });
+    roster_failure
+        .or_else(|| load.region_notice.clone())
+        .or_else(|| report::gap_notice(progress.gaps, progress.healing))
+        .or_else(|| progress.expected_notice.clone())
+}
+
+fn log_once(load: &BattleLoad, progress: Progress) -> Progress {
+    if progress.logged {
+        return progress;
+    }
+    log::info!(
+        "{}",
+        report::summary(load.humans.len(), &progress.tally, progress.gaps)
+    );
+    Progress {
+        logged: true,
+        ..progress
+    }
+}
+
+fn failure_of<T>(outcome: &Result<T, WgError>, what: &str) -> Option<&'static str> {
+    outcome.as_ref().err().map(|error| {
+        log::warn!("{what} unavailable: {error}");
+        report::failure_kind(error)
+    })
+}
+
+fn human_names(arena: &ArenaInfo) -> Vec<String> {
+    arena
+        .vehicles
+        .iter()
+        .filter(|vehicle| !vehicle.is_bot())
+        .map(|vehicle| vehicle.name.clone())
+        .collect()
+}
+
+fn resolved_region(
+    install: Option<&GameInstall>,
+    settings: &Settings,
+) -> (Option<Region>, Option<Region>) {
+    let install_region =
+        install.and_then(|install| config::active_region(&install.root).or(install.region));
+    (settings.region_override.or(install_region), install_region)
 }
 
 fn as_sentence(message: &str) -> String {
@@ -838,14 +1235,8 @@ fn notice(level: NoticeLevel, message: String) -> Notice {
     Notice { level, message }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reveal {
-    AsTheyArrive,
-    WhenComplete,
-}
-
-fn reveal_for(previous: Option<&Battle>, next_id: &str) -> Reveal {
-    let shows_loaded_stats = previous
+fn shows_loaded_stats(previous: Option<&Battle>, next_id: &str) -> bool {
+    previous
         .filter(|battle| battle.id == next_id)
         .is_some_and(|battle| {
             battle
@@ -854,18 +1245,73 @@ fn reveal_for(previous: Option<&Battle>, next_id: &str) -> Reveal {
                 .iter()
                 .chain(&battle.enemies.players)
                 .any(|player| matches!(player.stats, PlayerStats::Loaded { .. }))
-        });
-    if shows_loaded_stats {
-        Reveal::WhenComplete
-    } else {
-        Reveal::AsTheyArrive
+        })
+}
+
+fn fullness(stats: &PlayerStats) -> u8 {
+    match stats {
+        PlayerStats::Loaded {
+            ship_state: ShipStatsState::Ready,
+            ..
+        }
+        | PlayerStats::Hidden { .. }
+        | PlayerStats::Bot => 2,
+        PlayerStats::Loaded { .. } => 1,
+        PlayerStats::Pending | PlayerStats::NotFound | PlayerStats::Failed { .. } => 0,
     }
 }
 
-fn shown_after_failure(reveal: Reveal, previous: Option<Battle>, failed: Battle) -> Option<Battle> {
-    match reveal {
-        Reveal::AsTheyArrive => Some(keep_divisions(previous.as_ref(), failed)),
-        Reveal::WhenComplete => previous,
+fn is_finished(stats: &PlayerStats) -> bool {
+    matches!(
+        stats,
+        PlayerStats::Loaded {
+            ship_state: ShipStatsState::Ready,
+            ..
+        }
+    )
+}
+
+fn kept_row(before: &Player, next: Player) -> Player {
+    let stats = if fullness(&before.stats) > fullness(&next.stats) {
+        before.stats.clone()
+    } else {
+        next.stats
+    };
+    Player {
+        clan_tag: next.clan_tag.or_else(|| before.clan_tag.clone()),
+        stats,
+        ..next
+    }
+}
+
+fn keep_filled_rows(previous: Option<&Battle>, next: Battle) -> Battle {
+    let Some(previous) =
+        previous.filter(|previous| previous.id == next.id && previous.region == next.region)
+    else {
+        return next;
+    };
+    let earlier: HashMap<&str, &Player> = previous
+        .allies
+        .players
+        .iter()
+        .chain(&previous.enemies.players)
+        .map(|player| (player.name.as_str(), player))
+        .collect();
+    let keep = |team: Team| {
+        let players = team
+            .players
+            .into_iter()
+            .map(|player| match earlier.get(player.name.as_str()) {
+                Some(before) => kept_row(before, player),
+                None => player,
+            })
+            .collect();
+        Team::of(players)
+    };
+    Battle {
+        allies: keep(next.allies),
+        enemies: keep(next.enemies),
+        ..next
     }
 }
 
@@ -916,6 +1362,7 @@ fn resolve_install(settings: &Settings) -> (Option<GameInstall>, Option<Notice>)
     }
 }
 
+#[derive(Default)]
 struct Roster {
     ids_by_name: HashMap<String, u64>,
     accounts: HashMap<u64, AccountRecord>,
@@ -1013,41 +1460,11 @@ impl Roster {
     }
 }
 
-async fn fetch_roster(
-    client: &WgClient,
-    arena: &ArenaInfo,
-    planned: Option<StatMode>,
-) -> Result<Roster, WgError> {
-    let names: Vec<String> = arena
-        .vehicles
-        .iter()
-        .filter(|vehicle| !vehicle.is_bot())
-        .map(|vehicle| vehicle.name.clone())
-        .collect();
-    let ids_by_name: HashMap<String, u64> = client
-        .account_ids(&names)
-        .await?
-        .into_iter()
-        .map(|(name, id)| (name.to_lowercase(), id))
-        .collect();
-    let ids: Vec<u64> = ids_by_name.values().copied().collect();
-    let blocks = modes::account_blocks(planned);
-    let (accounts, clans) = futures::join!(client.accounts(&ids, &blocks), client.clan_tags(&ids));
-    let clans = clans.unwrap_or_else(|error| {
-        log::warn!("clan tags unavailable: {error}");
-        HashMap::new()
-    });
-    Ok(Roster {
-        ids_by_name,
-        accounts: accounts?,
-        clans,
-    })
-}
-
 #[derive(Default)]
 struct ShipResults {
     records: HashMap<u64, Vec<ShipRecord>>,
-    failed: HashSet<u64>,
+    failed: HashMap<u64, WgError>,
+    incomplete: HashMap<u64, u8>,
 }
 
 impl ShipResults {
@@ -1059,19 +1476,72 @@ impl ShipResults {
                     .into_iter()
                     .chain([(account_id, records)])
                     .collect(),
+                failed: self
+                    .failed
+                    .into_iter()
+                    .filter(|(id, _)| *id != account_id)
+                    .collect(),
                 ..self
             },
-            Err(_) => ShipResults {
-                failed: self.failed.into_iter().chain([account_id]).collect(),
-                ..self
-            },
+            Err(_) if self.records.contains_key(&account_id) => self,
+            Err(error @ WgError::Incomplete(_)) => {
+                let answers = self
+                    .incomplete
+                    .get(&account_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                let counted = ShipResults {
+                    incomplete: self
+                        .incomplete
+                        .into_iter()
+                        .chain([(account_id, answers)])
+                        .collect(),
+                    ..self
+                };
+                if answers > ANSWER_RETRIES {
+                    counted.with(account_id, Ok(Vec::new()))
+                } else {
+                    counted.failing(account_id, error)
+                }
+            }
+            Err(error) => self.failing(account_id, error),
+        }
+    }
+
+    fn failing(self, account_id: u64, error: WgError) -> ShipResults {
+        ShipResults {
+            failed: self
+                .failed
+                .into_iter()
+                .chain([(account_id, error)])
+                .collect(),
+            ..self
+        }
+    }
+
+    fn ask(&self, account_id: u64, scope: Scope) -> Option<Ask> {
+        if self.records.contains_key(&account_id) {
+            return None;
+        }
+        match self.failed.get(&account_id) {
+            Some(error) => scope.retries(error).then_some(Ask::Retry),
+            None => Some(Ask::First),
+        }
+    }
+
+    fn standing(&self, account_id: u64) -> Standing {
+        if self.records.contains_key(&account_id) {
+            Standing::Filled
+        } else {
+            Standing::of_failure(self.failed.get(&account_id))
         }
     }
 
     fn state_of(&self, account_id: u64) -> ShipStatsState {
         if self.records.contains_key(&account_id) {
             ShipStatsState::Ready
-        } else if self.failed.contains(&account_id) {
+        } else if self.failed.contains_key(&account_id) {
             ShipStatsState::Unavailable
         } else {
             ShipStatsState::Pending
@@ -1079,47 +1549,8 @@ impl ShipResults {
     }
 }
 
-async fn fetch_ship_records(
-    client: &WgClient,
-    roster: &Roster,
-    blocks: &[&str],
-    on_progress: impl Fn(&ShipResults),
-) -> ShipResults {
-    let visible: Vec<u64> = roster
-        .accounts
-        .values()
-        .filter(|account| account.shares_statistics())
-        .map(|account| account.account_id)
-        .collect();
-    stream::iter(visible)
-        .map(|account_id| async move { (account_id, client.ship_stats(account_id, blocks).await) })
-        .buffer_unordered(SHIP_STATS_CONCURRENCY)
-        .fold(ShipResults::default(), |results, (account_id, outcome)| {
-            if let Err(error) = &outcome {
-                log::warn!("ship stats unavailable for one player: {error}");
-            }
-            let next = results.with(account_id, outcome);
-            on_progress(&next);
-            std::future::ready(next)
-        })
-        .await
-}
-
 fn rated_against(source: StatSource, expected: Option<&ExpectedValues>) -> Option<&ExpectedValues> {
     expected.filter(|_| source.mode.is_player_versus_player())
-}
-
-fn ship_stats_notice(ships: &ShipResults) -> Option<Notice> {
-    let missing = ships.failed.len();
-    let players = if missing == 1 { "player" } else { "players" };
-    (missing > 0).then(|| {
-        notice(
-            NoticeLevel::Warning,
-            format!(
-                "Wargaming did not return ship statistics for {missing} {players}. Press Refresh to try again."
-            ),
-        )
-    })
 }
 
 fn with_clans(battle: Battle, roster: &Roster) -> Battle {
@@ -1810,13 +2241,13 @@ mod tests {
     }
 
     #[test]
-    fn refreshing_a_battle_that_shows_stats_waits_for_the_complete_table() {
+    fn reloading_a_battle_that_shows_stats_is_told_apart() {
         let shown = loaded_battle(&arena(vec![vehicle("Seen", Relation::Ally, 1)]));
-        assert_eq!(reveal_for(Some(&shown), &shown.id), Reveal::WhenComplete);
+        assert!(shows_loaded_stats(Some(&shown), &shown.id));
     }
 
     #[test]
-    fn a_new_battle_or_one_without_stats_fills_in_as_stats_arrive() {
+    fn a_new_battle_or_one_without_stats_is_not_a_reload() {
         let first = arena(vec![vehicle("Seen", Relation::Ally, 1)]);
         let next = ArenaInfo {
             started_at: "2026-11-23T19:30:00".into(),
@@ -1824,44 +2255,123 @@ mod tests {
         };
         let loaded = loaded_battle(&first);
         let failed = failed_battle(&first);
-        assert_eq!(reveal_for(None, &loaded.id), Reveal::AsTheyArrive);
-        assert_eq!(
-            reveal_for(Some(&loaded), &next.fingerprint()),
-            Reveal::AsTheyArrive
-        );
-        assert_eq!(reveal_for(Some(&failed), &failed.id), Reveal::AsTheyArrive);
+        assert!(!shows_loaded_stats(None, &loaded.id));
+        assert!(!shows_loaded_stats(Some(&loaded), &next.fingerprint()));
+        assert!(!shows_loaded_stats(Some(&failed), &failed.id));
+    }
+
+    fn stats_of(battle: &Battle) -> Vec<PlayerStats> {
+        battle
+            .allies
+            .players
+            .iter()
+            .chain(&battle.enemies.players)
+            .map(|player| player.stats.clone())
+            .collect()
+    }
+
+    fn ready_battle(arena: &ArenaInfo, battles: u64) -> Battle {
+        let base = visible_roster();
+        let account = AccountRecord {
+            blocks: pvp_only(Totals {
+                battles,
+                ..Totals::default()
+            }),
+            ..base.accounts[&5].clone()
+        };
+        let roster = Roster {
+            accounts: HashMap::from([(5, account)]),
+            ..base
+        };
+        let ships = ShipResults::default().with(5, Ok(Vec::new()));
+        assemble_battle(
+            arena,
+            None,
+            StatSource::RANDOM,
+            &ShipCatalog::default(),
+            None,
+            |vehicle| roster.stats_for(vehicle, &ships, None, StatMode::Random),
+        )
     }
 
     #[test]
-    fn a_failed_refresh_keeps_the_statistics_already_shown() {
+    fn a_filled_row_never_turns_back_into_an_empty_one() {
         let battle_arena = arena(vec![vehicle("Seen", Relation::Ally, 1)]);
         let shown = loaded_battle(&battle_arena);
-        let failed = failed_battle(&battle_arena);
+        let kept = keep_filled_rows(Some(&shown), failed_battle(&battle_arena));
+        assert_eq!(stats_of(&kept), stats_of(&shown));
+        let pending = keep_filled_rows(Some(&shown), pending_battle(&battle_arena));
+        assert_eq!(stats_of(&pending), stats_of(&shown));
+    }
+
+    #[test]
+    fn ship_statistics_already_shown_survive_a_row_still_waiting_for_them() {
+        let battle_arena = arena(vec![vehicle("Seen", Relation::Ally, 1)]);
+        let ready = ready_battle(&battle_arena, 10);
+        let kept = keep_filled_rows(Some(&ready), loaded_battle(&battle_arena));
+        assert_eq!(stats_of(&kept), stats_of(&ready));
+    }
+
+    #[test]
+    fn a_newer_filled_row_replaces_the_one_shown_before() {
+        let battle_arena = arena(vec![vehicle("Seen", Relation::Ally, 1)]);
+        let earlier = ready_battle(&battle_arena, 10);
+        let fresh = ready_battle(&battle_arena, 11);
+        let shown = keep_filled_rows(Some(&earlier), fresh.clone());
+        assert_eq!(stats_of(&shown), stats_of(&fresh));
+        let filled = keep_filled_rows(Some(&failed_battle(&battle_arena)), fresh.clone());
+        assert_eq!(stats_of(&filled), stats_of(&fresh));
+    }
+
+    #[test]
+    fn rows_are_never_kept_from_another_battle_or_server() {
+        let battle_arena = arena(vec![vehicle("Seen", Relation::Ally, 1)]);
+        let next_arena = ArenaInfo {
+            started_at: "2026-11-23T19:30:00".into(),
+            ..battle_arena.clone()
+        };
+        let shown = loaded_battle(&battle_arena);
+        let next_battle = failed_battle(&next_arena);
         assert_eq!(
-            shown_after_failure(Reveal::WhenComplete, Some(shown.clone()), failed.clone()),
-            Some(shown)
+            stats_of(&keep_filled_rows(Some(&shown), next_battle.clone())),
+            stats_of(&next_battle)
         );
+        let other_server = Battle {
+            region: Some(Region::Na),
+            ..failed_battle(&battle_arena)
+        };
         assert_eq!(
-            shown_after_failure(Reveal::AsTheyArrive, None, failed.clone()),
-            Some(failed)
+            stats_of(&keep_filled_rows(Some(&shown), other_server.clone())),
+            stats_of(&other_server)
         );
     }
 
     #[test]
-    fn a_failed_refresh_says_the_statistics_are_from_before_it() {
+    fn a_clan_tag_already_shown_stays_until_the_new_one_arrives() {
+        let battle_arena = arena(vec![vehicle("Seen", Relation::Ally, 1)]);
+        let tagged = with_clans(
+            loaded_battle(&battle_arena),
+            &Roster {
+                clans: HashMap::from([(5, "NEST".to_string())]),
+                ..visible_roster()
+            },
+        );
+        let kept = keep_filled_rows(Some(&tagged), failed_battle(&battle_arena));
+        assert_eq!(kept.allies.players[0].clan_tag.as_deref(), Some("NEST"));
+    }
+
+    #[test]
+    fn a_failed_reload_says_the_statistics_are_from_before_it() {
         let timed_out = WgError::TimedOut.to_string();
         assert_eq!(
-            roster_failure_notice(Reveal::WhenComplete, &timed_out).message,
+            roster_failure_notice(true, &timed_out).message,
             "Could not reach Wargaming: the request timed out. The statistics shown are from before the refresh."
         );
         assert_eq!(
-            roster_failure_notice(Reveal::WhenComplete, OWN_ID_BLOCKED).message,
+            roster_failure_notice(true, OWN_ID_BLOCKED).message,
             format!("{OWN_ID_BLOCKED} {FROM_BEFORE_THE_REFRESH}")
         );
-        assert_eq!(
-            roster_failure_notice(Reveal::AsTheyArrive, &timed_out).message,
-            timed_out
-        );
+        assert_eq!(roster_failure_notice(false, &timed_out).message, timed_out);
     }
 
     #[test]
@@ -1878,22 +2388,57 @@ mod tests {
         assert_eq!(ship_state_of(stats), Some(ShipStatsState::Pending));
     }
 
+    fn settled_progress() -> Progress {
+        Progress {
+            first_pass_done: true,
+            ..Progress::default()
+        }
+    }
+
     #[test]
-    fn the_notice_counts_the_players_whose_ship_stats_failed() {
-        let results = ShipResults::default()
-            .with(5, Err(WgError::TimedOut))
-            .with(6, Err(WgError::RateLimited))
-            .with(7, Ok(Vec::new()));
+    fn refresh_waits_while_the_first_pass_or_another_refresh_runs() {
+        assert_eq!(refresh_plan(&Progress::default(), true), RefreshPlan::Wait);
+        let refreshing = Progress {
+            refreshing: true,
+            ..settled_progress()
+        };
+        assert_eq!(refresh_plan(&refreshing, true), RefreshPlan::Wait);
+    }
+
+    #[test]
+    fn refresh_fills_only_the_gaps_once_the_roster_has_loaded() {
         assert_eq!(
-            ship_stats_notice(&results).map(|notice| notice.message),
-            Some(
-                "Wargaming did not return ship statistics for 2 players. Press Refresh to try again."
-                    .to_owned()
-            )
+            refresh_plan(&settled_progress(), true),
+            RefreshPlan::FillGaps
         );
+    }
+
+    #[test]
+    fn refresh_reloads_the_battle_when_the_roster_never_loaded_or_the_server_changed() {
+        let unreachable = Progress {
+            answers: Answers::default().with_names(&["Seen".to_owned()], Err(WgError::TimedOut)),
+            ..settled_progress()
+        };
+        assert_eq!(refresh_plan(&unreachable, true), RefreshPlan::Reload);
         assert_eq!(
-            ship_stats_notice(&ShipResults::default().with(7, Ok(Vec::new()))),
-            None
+            refresh_plan(&settled_progress(), false),
+            RefreshPlan::Reload
+        );
+    }
+
+    #[test]
+    fn incomplete_ship_statistics_show_as_unavailable_until_they_settle() {
+        let incomplete = || WgError::Incomplete("no ship statistics for account 5".into());
+        let once = ShipResults::default().with(5, Err(incomplete()));
+        let seen = vehicle("Seen", Relation::Ally, 1);
+        assert_eq!(
+            ship_state_of(visible_roster().stats_for(&seen, &once, None, StatMode::Random)),
+            Some(ShipStatsState::Unavailable)
+        );
+        let settled = once.with(5, Err(incomplete())).with(5, Err(incomplete()));
+        assert_eq!(
+            ship_state_of(visible_roster().stats_for(&seen, &settled, None, StatMode::Random)),
+            Some(ShipStatsState::Ready)
         );
     }
 

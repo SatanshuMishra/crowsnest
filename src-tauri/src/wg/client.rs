@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::hash::Hash;
 use std::iter;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use futures::future::try_join_all;
@@ -20,7 +20,9 @@ const SHIPS_PAGE_SIZE: usize = 100;
 const MAX_SHIPS_PAGES: u32 = 50;
 const MAX_STARTS_PER_WINDOW: usize = 8;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
-const TRANSIENT_RETRY_DELAY: Duration = Duration::from_secs(1);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_LIMIT_HOLD: Duration = Duration::from_secs(2);
+const VERIFY_RETRY_DELAYS: [Duration; 1] = [Duration::from_secs(1)];
 const TOTALS_FIELDS: [&str; 6] = [
     "battles",
     "wins",
@@ -52,6 +54,8 @@ pub enum WgError {
     Decode(String),
     #[error("Wargaming left out part of the answer: {0}")]
     Incomplete(String),
+    #[error("the request to Wargaming cannot succeed: {0}")]
+    BadRequest(String),
 }
 
 pub type StatBlocks = BTreeMap<String, Totals>;
@@ -80,15 +84,26 @@ pub struct ShipRecord {
 pub struct WgClient {
     http: reqwest::Client,
     region: Region,
+    origin: Arc<str>,
     application_id: Arc<str>,
     limiter: Arc<RateLimiter>,
 }
 
 impl WgClient {
     pub fn new(http: reqwest::Client, region: Region, application_id: String) -> WgClient {
+        WgClient::with_origin(http, region, application_id, &api_origin(region))
+    }
+
+    fn with_origin(
+        http: reqwest::Client,
+        region: Region,
+        application_id: String,
+        origin: &str,
+    ) -> WgClient {
         WgClient {
             http,
             region,
+            origin: Arc::from(origin),
             application_id: Arc::from(application_id),
             limiter: Arc::new(RateLimiter::new(MAX_STARTS_PER_WINDOW, RATE_WINDOW)),
         }
@@ -99,7 +114,24 @@ impl WgClient {
     }
 
     pub async fn verify_application_id(&self) -> Result<(), WgError> {
-        self.call(&game_version_request()).await.map(|_| ())
+        self.verify_application_id_after(&VERIFY_RETRY_DELAYS).await
+    }
+
+    async fn verify_application_id_after(&self, delays: &[Duration]) -> Result<(), WgError> {
+        let request = game_version_request();
+        retry_while(
+            delays,
+            is_transient,
+            |error, delay| {
+                log::info!(
+                    "could not check the application ID ({error}); trying again in {} ms",
+                    delay.as_millis()
+                )
+            },
+            || self.call(&request),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn account_ids(&self, names: &[String]) -> Result<HashMap<String, u64>, WgError> {
@@ -129,16 +161,7 @@ impl WgClient {
         self.gather(clan_info_requests(ids), parse_clan_tags).await
     }
 
-    pub async fn ships(&self) -> Result<Vec<Ship>, WgError> {
-        let first = self.ships_page(1).await?;
-        let rest =
-            try_join_all((2..=first.page_total).map(|page_no| self.ships_page(page_no))).await?;
-        Ok(sorted_by_id(
-            iter::once(first).chain(rest).flat_map(|page| page.ships),
-        ))
-    }
-
-    async fn ships_page(&self, page_no: u32) -> Result<ShipsPage, WgError> {
+    pub async fn ships_page(&self, page_no: u32) -> Result<ShipsPage, WgError> {
         parse_ships_page(self.call(&encyclopedia_ships_request(page_no)).await?)
     }
 
@@ -160,37 +183,53 @@ impl WgClient {
         if self.application_id.trim().is_empty() {
             return Err(WgError::InvalidApplicationId);
         }
-        retry_while(
-            &[TRANSIENT_RETRY_DELAY],
-            worth_an_immediate_retry,
-            |error, _| {
-                log::debug!(
-                    "Wargaming request failed with a transient error ({error}); retrying once"
-                )
-            },
-            || self.attempt(request),
-        )
-        .await
+        let url = request_url(&self.origin, &self.application_id, request)?;
+        self.limiter.acquire().await;
+        exchange(self.single_attempt(url))
+            .await
+            .inspect_err(|error| {
+                if *error == WgError::RateLimited {
+                    log::info!(
+                        "Wargaming reported its request limit; holding new requests for {} s",
+                        REQUEST_LIMIT_HOLD.as_secs()
+                    );
+                    self.limiter.hold_for(REQUEST_LIMIT_HOLD);
+                }
+            })
     }
 
-    async fn attempt(&self, request: &ApiRequest) -> Result<Payload, WgError> {
-        let url = request_url(self.region, &self.application_id, request)?;
-        self.limiter.acquire().await;
-        let response = self.http.get(url).send().await.map_err(transport_failure)?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(status_failure(status.as_u16()));
-        }
-        let body = read_limited(response, MAX_RESPONSE_BYTES)
-            .await
-            .map_err(body_failure)?;
-        decode_envelope(&body)
+    fn single_attempt(&self, url: reqwest::Url) -> reqwest::RequestBuilder {
+        self.http.get(url).timeout(ATTEMPT_TIMEOUT)
     }
+}
+
+pub async fn every_ship<F, Fut>(fetch_page: F) -> Result<Vec<Ship>, WgError>
+where
+    F: Fn(u32) -> Fut,
+    Fut: Future<Output = Result<ShipsPage, WgError>>,
+{
+    let first = fetch_page(1).await?;
+    let rest = try_join_all((2..=first.page_total).map(&fetch_page)).await?;
+    Ok(sorted_by_id(
+        iter::once(first).chain(rest).flat_map(|page| page.ships),
+    ))
+}
+
+async fn exchange(request: reqwest::RequestBuilder) -> Result<Payload, WgError> {
+    let response = request.send().await.map_err(transport_failure)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(status_failure(status.as_u16()));
+    }
+    let body = read_limited(response, MAX_RESPONSE_BYTES)
+        .await
+        .map_err(body_failure)?;
+    decode_envelope(&body)
 }
 
 fn body_failure(error: BodyError) -> WgError {
     match error {
-        BodyError::TooLarge(_) => WgError::Decode(error.to_string()),
+        BodyError::TooLarge(_) => WgError::Unavailable(error.to_string()),
         BodyError::Transport(error) => transport_failure(error),
     }
 }
@@ -200,17 +239,22 @@ fn transport_failure(error: reqwest::Error) -> WgError {
         WgError::TimedOut
     } else if error.is_connect() {
         WgError::Unavailable("the connection could not be established".to_owned())
+    } else if error.is_builder() {
+        WgError::BadRequest(error.without_url().to_string())
     } else {
         WgError::Network(error.without_url().to_string())
     }
 }
 
+const REQUEST_TIMEOUT: u16 = 408;
+const TOO_MANY_REQUESTS: u16 = 429;
+
 fn status_failure(status: u16) -> WgError {
     let description = format!("Wargaming answered with HTTP status {status}");
-    if (500..600).contains(&status) {
-        WgError::Unavailable(description)
-    } else {
-        WgError::Network(description)
+    match status {
+        REQUEST_TIMEOUT | TOO_MANY_REQUESTS => WgError::Unavailable(description),
+        400..=499 => WgError::BadRequest(description),
+        _ => WgError::Unavailable(description),
     }
 }
 
@@ -222,16 +266,13 @@ pub fn is_transient(error: &WgError) -> bool {
         WgError::RateLimited
             | WgError::Unavailable(_)
             | WgError::TimedOut
+            | WgError::Network(_)
             | WgError::Incomplete(_)
             | WgError::Api {
                 code: SOURCE_NOT_AVAILABLE,
                 ..
             }
     )
-}
-
-fn worth_an_immediate_retry(error: &WgError) -> bool {
-    is_transient(error) && *error != WgError::TimedOut
 }
 
 pub async fn retry_while<T, F, Fut>(
@@ -297,18 +338,43 @@ impl StartLog {
 
 struct RateLimiter {
     log: Mutex<StartLog>,
+    held_until: std::sync::Mutex<Instant>,
 }
 
 impl RateLimiter {
     fn new(capacity: usize, window: Duration) -> RateLimiter {
         RateLimiter {
             log: Mutex::new(StartLog::new(capacity, window)),
+            held_until: std::sync::Mutex::new(Instant::now()),
         }
+    }
+
+    fn held_until(&self) -> Instant {
+        *self
+            .held_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hold_for(&self, pause: Duration) {
+        let until = Instant::now() + pause;
+        let mut held = self
+            .held_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *held = (*held).max(until);
     }
 
     async fn acquire(&self) {
         let mut log = self.log.lock().await;
-        tokio::time::sleep_until(log.earliest_start(Instant::now())).await;
+        loop {
+            let now = Instant::now();
+            let start = log.earliest_start(now).max(self.held_until());
+            if start <= now {
+                break;
+            }
+            tokio::time::sleep_until(start).await;
+        }
         *log = log.with_start(Instant::now());
     }
 }
@@ -334,17 +400,16 @@ impl ApiRequest {
     }
 }
 
+fn api_origin(region: Region) -> String {
+    format!("https://{}", region.api_host())
+}
+
 fn request_url(
-    region: Region,
+    origin: &str,
     application_id: &str,
     request: &ApiRequest,
 ) -> Result<reqwest::Url, WgError> {
-    let base = format!(
-        "https://{}/wows/{}/{}/",
-        region.api_host(),
-        request.section,
-        request.method
-    );
+    let base = format!("{origin}/wows/{}/{}/", request.section, request.method);
     let params = iter::once(("application_id", application_id)).chain(
         request
             .params
@@ -352,7 +417,7 @@ fn request_url(
             .map(|(name, value)| (*name, value.as_str())),
     );
     reqwest::Url::parse_with_params(&base, params)
-        .map_err(|error| WgError::Network(format!("invalid request address: {error}")))
+        .map_err(|error| WgError::BadRequest(format!("invalid request address: {error}")))
 }
 
 fn game_version_request() -> ApiRequest {
@@ -520,7 +585,7 @@ struct ApiErrorBody {
 }
 
 fn decode_envelope(body: &[u8]) -> Result<Payload, WgError> {
-    let envelope: Envelope = serde_json::from_slice(body).map_err(decode_failure)?;
+    let envelope: Envelope = serde_json::from_slice(body).map_err(not_an_envelope)?;
     match envelope.status.as_str() {
         "ok" => Ok(Payload {
             meta: envelope.meta.unwrap_or_default(),
@@ -545,6 +610,12 @@ fn api_error(error: ApiErrorBody) -> WgError {
             message,
         },
     }
+}
+
+fn not_an_envelope(error: serde_json::Error) -> WgError {
+    WgError::Unavailable(format!(
+        "its answer was cut short or not in its usual form ({error})"
+    ))
 }
 
 fn decode_failure(error: serde_json::Error) -> WgError {
@@ -631,7 +702,7 @@ struct RawShip {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ShipsPage {
+pub struct ShipsPage {
     ships: Vec<Ship>,
     page_total: u32,
 }
@@ -744,6 +815,9 @@ fn sorted_by_id(ships: impl Iterator<Item = Ship>) -> Vec<Ship> {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::io::{self, BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -863,17 +937,27 @@ mod tests {
     }
 
     #[test]
-    fn malformed_envelopes_map_to_decode() {
+    fn answers_that_are_not_an_envelope_are_unavailable_and_worth_asking_again() {
         for body in [
+            "",
             "not json",
+            "<!DOCTYPE html><html><body>Maintenance</body></html>",
+            r#"{"status":"ok","meta":{"count":1},"data":{"7":{"hidden_pro"#,
             r#"{"data":{}}"#,
-            r#"{"status":"pending","data":{}}"#,
-            r#"{"status":"error"}"#,
+            "[]",
         ] {
-            assert!(
-                matches!(decode_envelope(body.as_bytes()), Err(WgError::Decode(_))),
-                "{body}"
-            );
+            let error = decode_envelope(body.as_bytes()).unwrap_err();
+            assert!(matches!(error, WgError::Unavailable(_)), "{body}");
+            assert!(is_transient(&error), "{body}");
+        }
+    }
+
+    #[test]
+    fn envelopes_with_an_unknown_status_map_to_decode() {
+        for body in [r#"{"status":"pending","data":{}}"#, r#"{"status":"error"}"#] {
+            let error = decode_envelope(body.as_bytes()).unwrap_err();
+            assert!(matches!(error, WgError::Decode(_)), "{body}");
+            assert!(!is_transient(&error), "{body}");
         }
     }
 
@@ -887,10 +971,9 @@ mod tests {
             Err(WgError::Decode(_))
         ));
         let wrong_list = payload(r#"{"status":"ok","data":{"nickname":1}}"#);
-        assert!(matches!(
-            parse_account_ids(wrong_list),
-            Err(WgError::Decode(_))
-        ));
+        let error = parse_account_ids(wrong_list).unwrap_err();
+        assert!(matches!(error, WgError::Decode(_)));
+        assert!(!is_transient(&error));
     }
 
     #[test]
@@ -1091,7 +1174,7 @@ mod tests {
     #[test]
     fn request_url_targets_region_section_and_method() {
         let requests = account_list_requests(&nicknames(230));
-        let url = request_url(Region::Na, APPLICATION_ID, &requests[2]).expect("url");
+        let url = request_url(&api_origin(Region::Na), APPLICATION_ID, &requests[2]).expect("url");
         assert_eq!(url.scheme(), "https");
         assert_eq!(url.host_str(), Some("api.worldofwarships.com"));
         assert_eq!(url.path(), "/wows/account/list/");
@@ -1127,7 +1210,7 @@ mod tests {
         assert!(fields.contains(&"statistics.pvp_div3.xp"));
         assert_eq!(fields.len(), 27);
         assert_eq!(param(&clans[0], "extra"), Some("clan"));
-        let url = request_url(Region::Asia, APPLICATION_ID, &clans[0]).expect("url");
+        let url = request_url(&api_origin(Region::Asia), APPLICATION_ID, &clans[0]).expect("url");
         assert_eq!(url.host_str(), Some("api.worldofwarships.asia"));
         assert_eq!(url.path(), "/wows/clans/accountinfo/");
     }
@@ -1142,7 +1225,7 @@ mod tests {
     #[test]
     fn ship_stats_request_asks_for_every_ship_of_one_account() {
         let request = ship_stats_request(500_100_001, &RANDOM_BLOCKS);
-        let url = request_url(Region::Eu, APPLICATION_ID, &request).expect("url");
+        let url = request_url(&api_origin(Region::Eu), APPLICATION_ID, &request).expect("url");
         assert_eq!(url.host_str(), Some("api.worldofwarships.eu"));
         assert_eq!(url.path(), "/wows/ships/stats/");
         let pairs = query(&url);
@@ -1190,35 +1273,83 @@ mod tests {
         assert_eq!(param(&page, "page_no"), Some("4"));
         assert_eq!(param(&page, "limit"), Some("100"));
         assert_eq!(param(&page, "fields"), Some(SHIP_FIELDS));
-        let info = request_url(Region::Eu, APPLICATION_ID, &game_version_request()).expect("url");
+        let info = request_url(
+            &api_origin(Region::Eu),
+            APPLICATION_ID,
+            &game_version_request(),
+        )
+        .expect("url");
         assert_eq!(info.path(), "/wows/encyclopedia/info/");
         assert_eq!(query(&info)["fields"], "game_version");
     }
 
-    #[tokio::test]
-    async fn rate_limited_request_is_retried_once_after_the_delay() {
-        let delay = Duration::from_millis(20);
-        let attempts = Cell::new(0);
-        let started = Instant::now();
-        let outcome = retry_once(delay, || {
-            attempts.set(attempts.get() + 1);
-            let attempt = attempts.get();
-            async move {
-                if attempt == 1 {
-                    Err(WgError::RateLimited)
-                } else {
-                    Ok(attempt)
-                }
-            }
-        })
-        .await;
-        assert_eq!(outcome, Ok(2));
-        assert_eq!(attempts.get(), 2);
-        assert!(started.elapsed() >= delay);
+    async fn retry_once<T, F, Fut>(delay: Duration, attempt: F) -> Result<T, WgError>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<T, WgError>>,
+    {
+        retry_while(&[delay], is_transient, |_, _| {}, attempt).await
+    }
+
+    fn transient_errors() -> Vec<WgError> {
+        vec![
+            WgError::RateLimited,
+            WgError::Unavailable("Wargaming answered with HTTP status 503".to_owned()),
+            WgError::TimedOut,
+            WgError::Network("connection reset".to_owned()),
+            WgError::Api {
+                code: 504,
+                message: "SOURCE_NOT_AVAILABLE".to_owned(),
+            },
+            WgError::Incomplete("no ship statistics for account 7".to_owned()),
+        ]
+    }
+
+    fn permanent_errors() -> Vec<WgError> {
+        vec![
+            WgError::InvalidApplicationId,
+            WgError::ApplicationBlocked,
+            WgError::Api {
+                code: 407,
+                message: "INVALID_SEARCH".to_owned(),
+            },
+            WgError::Decode("missing data".to_owned()),
+            WgError::BadRequest("Wargaming answered with HTTP status 404".to_owned()),
+        ]
+    }
+
+    #[test]
+    fn only_failures_that_may_clear_up_are_transient() {
+        assert!(transient_errors().iter().all(is_transient));
+        assert!(!permanent_errors().iter().any(is_transient));
     }
 
     #[tokio::test]
-    async fn persistent_rate_limit_surfaces_after_one_retry() {
+    async fn a_transient_failure_is_tried_again_after_the_delay() {
+        for error in transient_errors() {
+            let delay = Duration::from_millis(2);
+            let attempts = Cell::new(0);
+            let started = Instant::now();
+            let outcome = retry_once(delay, || {
+                attempts.set(attempts.get() + 1);
+                let attempt = attempts.get();
+                let error = error.clone();
+                async move {
+                    if attempt == 1 {
+                        Err(error)
+                    } else {
+                        Ok(attempt)
+                    }
+                }
+            })
+            .await;
+            assert_eq!(outcome, Ok(2), "{error}");
+            assert!(started.elapsed() >= delay, "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_persistent_transient_failure_surfaces_once_the_delays_run_out() {
         let attempts = Cell::new(0);
         let outcome: Result<(), WgError> = retry_once(Duration::from_millis(1), || {
             attempts.set(attempts.get() + 1);
@@ -1230,35 +1361,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn other_failures_are_not_retried() {
-        let attempts = Cell::new(0);
-        let outcome: Result<(), WgError> = retry_once(Duration::from_millis(1), || {
-            attempts.set(attempts.get() + 1);
-            async { Err(WgError::Network("offline".to_owned())) }
-        })
-        .await;
-        assert_eq!(outcome, Err(WgError::Network("offline".to_owned())));
-        assert_eq!(attempts.get(), 1);
-    }
-
-    async fn retry_once<T, F, Fut>(delay: Duration, attempt: F) -> Result<T, WgError>
-    where
-        F: Fn() -> Fut,
-        Fut: Future<Output = Result<T, WgError>>,
-    {
-        retry_while(&[delay], worth_an_immediate_retry, |_, _| {}, attempt).await
-    }
-
-    #[tokio::test]
-    async fn a_timed_out_request_is_not_retried_at_once() {
-        let attempts = Cell::new(0);
-        let outcome: Result<(), WgError> = retry_once(Duration::from_millis(1), || {
-            attempts.set(attempts.get() + 1);
-            async { Err(WgError::TimedOut) }
-        })
-        .await;
-        assert_eq!(outcome, Err(WgError::TimedOut));
-        assert_eq!(attempts.get(), 1);
+    async fn a_permanent_failure_is_not_tried_again() {
+        for error in permanent_errors() {
+            let attempts = Cell::new(0);
+            let outcome: Result<(), WgError> = retry_once(Duration::from_millis(1), || {
+                attempts.set(attempts.get() + 1);
+                let error = error.clone();
+                async move { Err(error) }
+            })
+            .await;
+            assert_eq!(outcome, Err(error.clone()));
+            assert_eq!(attempts.get(), 1, "{error}");
+        }
     }
 
     #[tokio::test]
@@ -1288,15 +1402,38 @@ mod tests {
     }
 
     #[test]
-    fn server_errors_are_transient_and_client_errors_are_not() {
+    fn http_statuses_map_by_whether_asking_again_can_help() {
         assert_eq!(
             status_failure(503),
             WgError::Unavailable("Wargaming answered with HTTP status 503".to_owned())
         );
-        assert!(is_transient(&status_failure(502)));
-        assert!(!is_transient(&status_failure(404)));
-        assert!(!is_transient(&WgError::InvalidApplicationId));
-        assert!(!is_transient(&WgError::Decode("missing data".to_owned())));
+        for status in [408, 429, 500, 502, 503, 504] {
+            let error = status_failure(status);
+            assert!(matches!(error, WgError::Unavailable(_)), "{status}");
+            assert!(is_transient(&error), "{status}");
+        }
+        for status in [400, 401, 403, 404, 410] {
+            let error = status_failure(status);
+            assert!(matches!(error, WgError::BadRequest(_)), "{status}");
+            assert!(!is_transient(&error), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_body_too_large_to_be_an_envelope_is_unavailable() {
+        let error = body_failure(BodyError::TooLarge(MAX_RESPONSE_BYTES));
+        assert!(matches!(error, WgError::Unavailable(_)));
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_built_is_a_bad_request() {
+        let unbuildable = reqwest::Client::new()
+            .get("not an address")
+            .build()
+            .unwrap_err();
+        let error = transport_failure(unbuildable);
+        assert!(matches!(error, WgError::BadRequest(_)));
+        assert!(!is_transient(&error));
     }
 
     #[test]
@@ -1399,7 +1536,7 @@ mod tests {
         assert_send(client.accounts(&[], &RANDOM_BLOCKS));
         assert_send(client.ship_stats(1, &RANDOM_BLOCKS));
         assert_send(client.clan_tags(&[]));
-        assert_send(client.ships());
+        assert_send(client.ships_page(1));
     }
 
     #[test]
@@ -1430,24 +1567,375 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn source_not_available_is_retried_once() {
-        let attempts = Cell::new(0);
-        let outcome = retry_once(Duration::from_millis(1), || {
-            attempts.set(attempts.get() + 1);
-            let attempt = attempts.get();
-            async move {
-                if attempt == 1 {
-                    Err(WgError::Api {
-                        code: 504,
-                        message: "SOURCE_NOT_AVAILABLE".to_owned(),
-                    })
-                } else {
-                    Ok(attempt)
-                }
+    async fn a_hold_delays_the_next_start() {
+        let limiter = RateLimiter::new(MAX_STARTS_PER_WINDOW, RATE_WINDOW);
+        let pause = Duration::from_millis(30);
+        let held_at = Instant::now();
+        limiter.hold_for(pause);
+        limiter.acquire().await;
+        assert!(Instant::now() >= held_at + pause);
+    }
+
+    #[tokio::test]
+    async fn a_hold_reaches_a_caller_already_waiting_for_the_window() {
+        let limiter = RateLimiter::new(1, Duration::from_millis(20));
+        let pause = Duration::from_millis(60);
+        limiter.acquire().await;
+        let (started, held_at) = futures::future::join(
+            async {
+                limiter.acquire().await;
+                Instant::now()
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let held_at = Instant::now();
+                limiter.hold_for(pause);
+                held_at
+            },
+        )
+        .await;
+        assert!(started >= held_at + pause);
+    }
+
+    #[test]
+    fn a_shorter_hold_never_cuts_a_longer_one_short() {
+        let limiter = RateLimiter::new(MAX_STARTS_PER_WINDOW, RATE_WINDOW);
+        let held_at = Instant::now();
+        limiter.hold_for(Duration::from_millis(60));
+        limiter.hold_for(Duration::from_millis(10));
+        assert!(limiter.held_until() >= held_at + Duration::from_millis(60));
+    }
+
+    fn listed_ship(id: u64) -> Ship {
+        Ship {
+            id,
+            name: format!("Ship {id}"),
+            tier: 10,
+            class: ShipClass::Cruiser,
+            nation: "usa".to_owned(),
+            is_premium: false,
+            is_special: false,
+        }
+    }
+
+    fn ships_page(ids: &[u64], page_total: u32) -> ShipsPage {
+        ShipsPage {
+            ships: ids.iter().copied().map(listed_ship).collect(),
+            page_total,
+        }
+    }
+
+    fn sorted_pages(pages: Vec<u32>) -> Vec<u32> {
+        let mut ordered = pages;
+        ordered.sort_unstable();
+        ordered
+    }
+
+    #[tokio::test]
+    async fn every_ship_reads_each_page_once_and_sorts_by_id() {
+        let pages = HashMap::from([
+            (1, ships_page(&[5, 1], 3)),
+            (2, ships_page(&[4], 3)),
+            (3, ships_page(&[3, 2], 3)),
+        ]);
+        let asked = RefCell::new(Vec::new());
+        let ships = every_ship(|page_no| {
+            asked.borrow_mut().push(page_no);
+            let page = pages.get(&page_no).cloned();
+            async move { page.ok_or_else(|| WgError::Decode(format!("no page {page_no}"))) }
+        })
+        .await
+        .expect("every ship");
+        let ids: Vec<u64> = ships.iter().map(|ship| ship.id).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
+        assert_eq!(sorted_pages(asked.into_inner()), vec![1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn one_failed_page_fails_the_ship_list() {
+        let outcome = every_ship(|page_no| async move {
+            match page_no {
+                1 => Ok(ships_page(&[1], 2)),
+                _ => Err(WgError::TimedOut),
             }
         })
         .await;
-        assert_eq!(outcome, Ok(2));
-        assert_eq!(attempts.get(), 2);
+        assert_eq!(outcome, Err(WgError::TimedOut));
+    }
+
+    enum Reply {
+        Answer(String),
+        HangUp,
+        Silence,
+    }
+
+    fn http_answer(status_line: &str, content_type: &str, body: &str) -> Reply {
+        Reply::Answer(format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    }
+
+    fn json_answer(body: &str) -> Reply {
+        http_answer("200 OK", "application/json", body)
+    }
+
+    fn status_answer(status_line: &str) -> Reply {
+        http_answer(status_line, "text/plain", "")
+    }
+
+    const GAME_VERSION_OK: &str =
+        r#"{"status":"ok","meta":{"count":1},"data":{"game_version":"15.11"}}"#;
+
+    struct Loopback {
+        address: std::net::SocketAddr,
+        connections: Arc<AtomicUsize>,
+    }
+
+    impl Loopback {
+        fn serving(replies: Vec<Reply>) -> Loopback {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+            let address = listener.local_addr().expect("loopback address");
+            let connections = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&connections);
+            std::thread::spawn(move || {
+                for reply in replies {
+                    let Ok((stream, _)) = listener.accept() else {
+                        return;
+                    };
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    serve(stream, reply);
+                }
+            });
+            Loopback {
+                address,
+                connections,
+            }
+        }
+
+        fn origin(&self) -> String {
+            format!("http://{}", self.address)
+        }
+
+        fn url(&self) -> reqwest::Url {
+            reqwest::Url::parse(&format!("{}/wows/encyclopedia/info/", self.origin()))
+                .expect("loopback url")
+        }
+
+        fn connections(&self) -> usize {
+            self.connections.load(Ordering::SeqCst)
+        }
+
+        fn release_the_unused_reply(&self) {
+            let _ = TcpStream::connect(self.address);
+        }
+
+        fn client(&self) -> WgClient {
+            WgClient::with_origin(
+                loopback_http(),
+                Region::Eu,
+                APPLICATION_ID.to_owned(),
+                &self.origin(),
+            )
+        }
+    }
+
+    fn serve(stream: TcpStream, reply: Reply) {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+            line.clear();
+        }
+        match reply {
+            Reply::Answer(raw) => {
+                let _ = reader.get_mut().write_all(raw.as_bytes());
+            }
+            Reply::HangUp => {}
+            Reply::Silence => {
+                let _ = io::copy(&mut reader, &mut io::sink());
+            }
+        }
+    }
+
+    fn loopback_http() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("loopback http client")
+    }
+
+    async fn exchange_once(reply: Reply, timeout: Duration) -> Result<Payload, WgError> {
+        let server = Loopback::serving(vec![reply]);
+        exchange(loopback_http().get(server.url()).timeout(timeout)).await
+    }
+
+    const PATIENT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn an_ok_envelope_over_the_wire_is_decoded() {
+        let payload = exchange_once(json_answer(GAME_VERSION_OK), PATIENT)
+            .await
+            .expect("payload");
+        assert_eq!(payload.data["game_version"], "15.11");
+    }
+
+    #[tokio::test]
+    async fn server_trouble_over_the_wire_is_unavailable() {
+        for status_line in [
+            "503 Service Unavailable",
+            "408 Request Timeout",
+            "429 Too Many Requests",
+        ] {
+            let outcome = exchange_once(status_answer(status_line), PATIENT).await;
+            assert!(
+                matches!(outcome, Err(WgError::Unavailable(_))),
+                "{status_line}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_error_status_over_the_wire_is_a_bad_request() {
+        let outcome = exchange_once(status_answer("404 Not Found"), PATIENT).await;
+        assert!(matches!(outcome, Err(WgError::BadRequest(_))));
+    }
+
+    #[tokio::test]
+    async fn a_maintenance_page_sent_as_ok_is_unavailable() {
+        let page = http_answer(
+            "200 OK",
+            "text/html",
+            "<html><body>Down for maintenance</body></html>",
+        );
+        let outcome = exchange_once(page, PATIENT).await;
+        assert!(matches!(outcome, Err(WgError::Unavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn a_connection_dropped_before_the_answer_is_a_transient_network_failure() {
+        let error = exchange_once(Reply::HangUp, PATIENT).await.unwrap_err();
+        assert!(matches!(error, WgError::Network(_)), "{error:?}");
+        assert!(is_transient(&error));
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_off_mid_transfer_is_a_transient_network_failure() {
+        let cut_off = Reply::Answer(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 400\r\nConnection: close\r\n\r\n{\"status\":\"ok\",\"data\":{"
+                .to_owned(),
+        );
+        let error = exchange_once(cut_off, PATIENT).await.unwrap_err();
+        assert!(matches!(error, WgError::Network(_)), "{error:?}");
+        assert!(is_transient(&error));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_never_comes_times_out() {
+        let outcome = exchange_once(Reply::Silence, Duration::from_millis(50)).await;
+        assert_eq!(outcome.unwrap_err(), WgError::TimedOut);
+    }
+
+    #[test]
+    fn every_attempt_carries_its_own_five_second_timeout() {
+        let url = request_url(
+            &api_origin(Region::Eu),
+            APPLICATION_ID,
+            &game_version_request(),
+        )
+        .expect("url");
+        let attempt = client(APPLICATION_ID)
+            .single_attempt(url)
+            .build()
+            .expect("request");
+        assert_eq!(attempt.timeout(), Some(&Duration::from_secs(5)));
+    }
+
+    #[tokio::test]
+    async fn a_call_makes_exactly_one_attempt() {
+        let server = Loopback::serving(vec![
+            status_answer("503 Service Unavailable"),
+            json_answer(GAME_VERSION_OK),
+        ]);
+        let outcome = server.client().call(&game_version_request()).await;
+        assert!(matches!(outcome, Err(WgError::Unavailable(_))));
+        assert_eq!(server.connections(), 1);
+        server.release_the_unused_reply();
+    }
+
+    #[tokio::test]
+    async fn a_request_limit_answer_holds_every_new_start_for_two_seconds() {
+        let server = Loopback::serving(vec![json_answer(&error_body(
+            407,
+            "REQUEST_LIMIT_EXCEEDED",
+        ))]);
+        let client = server.client();
+        let copy = client.clone();
+        let asked_at = Instant::now();
+        let outcome = client.call(&game_version_request()).await;
+        assert!(matches!(outcome, Err(WgError::RateLimited)));
+        let held_until = copy.limiter.held_until();
+        assert!(held_until >= asked_at + REQUEST_LIMIT_HOLD);
+        assert!(held_until <= Instant::now() + REQUEST_LIMIT_HOLD);
+        assert_eq!(REQUEST_LIMIT_HOLD, Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn other_failures_leave_the_limiter_free() {
+        let server = Loopback::serving(vec![status_answer("503 Service Unavailable")]);
+        let client = server.client();
+        let outcome = client.call(&game_version_request()).await;
+        assert!(matches!(outcome, Err(WgError::Unavailable(_))));
+        assert!(client.limiter.held_until() <= Instant::now());
+    }
+
+    const VERIFY_DELAYS: [Duration; 1] = [Duration::from_millis(1)];
+
+    #[tokio::test]
+    async fn the_application_id_check_asks_once_more_after_a_transient_failure() {
+        let server = Loopback::serving(vec![
+            status_answer("503 Service Unavailable"),
+            json_answer(GAME_VERSION_OK),
+        ]);
+        let outcome = server
+            .client()
+            .verify_application_id_after(&VERIFY_DELAYS)
+            .await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(server.connections(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_application_id_check_asks_again_only_once() {
+        let server = Loopback::serving(vec![
+            status_answer("503 Service Unavailable"),
+            status_answer("503 Service Unavailable"),
+            json_answer(GAME_VERSION_OK),
+        ]);
+        let outcome = server
+            .client()
+            .verify_application_id_after(&VERIFY_DELAYS)
+            .await;
+        assert!(matches!(outcome, Err(WgError::Unavailable(_))));
+        assert_eq!(server.connections(), 2);
+        server.release_the_unused_reply();
+    }
+
+    #[tokio::test]
+    async fn the_application_id_check_does_not_ask_again_about_a_rejected_id() {
+        let server = Loopback::serving(vec![json_answer(&error_body(
+            407,
+            "INVALID_APPLICATION_ID",
+        ))]);
+        let outcome = server
+            .client()
+            .verify_application_id_after(&VERIFY_DELAYS)
+            .await;
+        assert_eq!(outcome, Err(WgError::InvalidApplicationId));
+        assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn the_application_id_check_waits_about_a_second_before_asking_again() {
+        assert_eq!(VERIFY_RETRY_DELAYS, [Duration::from_secs(1)]);
     }
 }

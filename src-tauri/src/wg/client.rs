@@ -50,6 +50,8 @@ pub enum WgError {
     TimedOut,
     #[error("unexpected response from Wargaming: {0}")]
     Decode(String),
+    #[error("Wargaming left out part of the answer: {0}")]
+    Incomplete(String),
 }
 
 pub type StatBlocks = BTreeMap<String, Totals>;
@@ -220,6 +222,7 @@ pub fn is_transient(error: &WgError) -> bool {
         WgError::RateLimited
             | WgError::Unavailable(_)
             | WgError::TimedOut
+            | WgError::Incomplete(_)
             | WgError::Api {
                 code: SOURCE_NOT_AVAILABLE,
                 ..
@@ -670,15 +673,15 @@ fn parse_ship_stats(payload: Payload, account_id: u64) -> Result<Vec<ShipRecord>
         return Ok(Vec::new());
     }
     let entries: Option<HashMap<u64, Option<Vec<RawShipStats>>>> = data_as(payload.data)?;
-    Ok(entries
+    let ships = entries
         .unwrap_or_default()
         .into_iter()
         .find_map(|(id, ships)| (id == account_id).then_some(ships))
         .flatten()
-        .unwrap_or_default()
-        .into_iter()
-        .map(ship_record)
-        .collect())
+        .ok_or_else(|| {
+            WgError::Incomplete(format!("no ship statistics for account {account_id}"))
+        })?;
+    Ok(ships.into_iter().map(ship_record).collect())
 }
 
 fn ship_record(raw: RawShipStats) -> ShipRecord {
@@ -975,17 +978,33 @@ mod tests {
     }
 
     #[test]
-    fn hidden_or_null_ship_stats_yield_no_records() {
+    fn hidden_ship_stats_yield_no_records() {
         let hidden = payload(
             r#"{"status":"ok","meta":{"count":1,"hidden":[500100002]},"data":{"500100002":null}}"#,
         );
         assert_eq!(parse_ship_stats(hidden, 500_100_002), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn missing_ship_stats_for_a_visible_account_are_incomplete_and_worth_asking_again() {
         let null = payload(
             r#"{"status":"ok","meta":{"count":1,"hidden":null},"data":{"500100009":null}}"#,
         );
-        assert_eq!(parse_ship_stats(null, 500_100_009), Ok(Vec::new()));
         let absent = payload(r#"{"status":"ok","meta":{"count":0},"data":null}"#);
-        assert_eq!(parse_ship_stats(absent, 500_100_009), Ok(Vec::new()));
+        for outcome in [
+            parse_ship_stats(null, 500_100_009),
+            parse_ship_stats(absent, 500_100_009),
+        ] {
+            let error = outcome.unwrap_err();
+            assert!(matches!(error, WgError::Incomplete(_)));
+            assert!(is_transient(&error));
+        }
+    }
+
+    #[test]
+    fn an_empty_ship_list_for_a_visible_account_is_a_complete_answer() {
+        let empty = payload(r#"{"status":"ok","meta":{"count":1},"data":{"500100009":[]}}"#);
+        assert_eq!(parse_ship_stats(empty, 500_100_009), Ok(Vec::new()));
     }
 
     #[test]

@@ -1,3 +1,6 @@
+use std::fs;
+use std::io;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -19,6 +22,31 @@ pub enum ArenaError {
     Json(#[from] serde_json::Error),
     #[error("tempArenaInfo.json has no vehicles")]
     Empty,
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub enum ArenaFile {
+    Written { meta: Vec<u8>, arena: ArenaInfo },
+    Missing,
+    Unsettled(String),
+}
+
+pub fn read_file(path: &Path) -> ArenaFile {
+    match fs::read(path) {
+        Ok(meta) => match parse(&meta) {
+            Ok(arena) => ArenaFile::Written {
+                arena: ArenaInfo {
+                    folder: path.parent().map(Path::to_path_buf),
+                    ..arena
+                },
+                meta,
+            },
+            Err(error) => ArenaFile::Unsettled(error.to_string()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => ArenaFile::Missing,
+        Err(error) => ArenaFile::Unsettled(error.to_string()),
+    }
 }
 
 pub fn parse(bytes: &[u8]) -> Result<ArenaInfo, ArenaError> {
@@ -125,6 +153,7 @@ impl From<GameArena> for ArenaInfo {
                 arena.client_version_from_xml,
             ),
             vehicles: arena.vehicles.into_iter().map(ArenaVehicle::from).collect(),
+            folder: None,
         }
     }
 }
@@ -280,6 +309,7 @@ mod tests {
                     relation: Relation::Me,
                     ship_id: 0,
                 }],
+                folder: None,
             }
         );
     }
@@ -295,6 +325,35 @@ mod tests {
             .collect();
 
         assert_eq!(relations, vec![Relation::Enemy, Relation::Enemy]);
+    }
+
+    #[test]
+    fn an_arena_file_read_from_disk_remembers_its_folder_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        fs::write(&path, FIXTURE).unwrap();
+
+        let ArenaFile::Written { meta, arena } = read_file(&path) else {
+            panic!("the fixture is read");
+        };
+        assert_eq!(meta, FIXTURE);
+        assert_eq!(
+            arena,
+            ArenaInfo {
+                folder: Some(dir.path().to_path_buf()),
+                ..fixture()
+            }
+        );
+    }
+
+    #[test]
+    fn an_arena_file_still_being_written_is_unsettled_and_an_absent_one_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+
+        assert!(matches!(read_file(&path), ArenaFile::Missing));
+        fs::write(&path, &FIXTURE[..FIXTURE.len() / 2]).unwrap();
+        assert!(matches!(read_file(&path), ArenaFile::Unsettled(_)));
     }
 
     #[test]

@@ -1,6 +1,5 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use notify_debouncer_full::{
     DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
 };
 
-use crate::arena::info::{self, FILE_NAME};
+use crate::arena::info::{self, ArenaFile, FILE_NAME};
 use crate::model::ArenaInfo;
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -218,39 +217,21 @@ fn without_repeats(changes: &[Change]) -> Vec<Change> {
         .collect()
 }
 
-#[allow(clippy::large_enum_variant)]
-enum ReadAttempt {
-    Parsed(ArenaInfo),
-    Missing,
-    NotReady(String),
-}
-
-fn read_arena(path: &Path) -> ReadAttempt {
-    match fs::read(path) {
-        Ok(bytes) => info::parse(&bytes).map_or_else(
-            |error| ReadAttempt::NotReady(error.to_string()),
-            ReadAttempt::Parsed,
-        ),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => ReadAttempt::Missing,
-        Err(error) => ReadAttempt::NotReady(error.to_string()),
-    }
-}
-
 fn read_when_ready(path: &Path, stopping: &AtomicBool) -> Option<ArenaInfo> {
     let deadline = Instant::now() + READ_PATIENCE;
     loop {
-        match read_arena(path) {
-            ReadAttempt::Parsed(arena) => return Some(arena),
-            ReadAttempt::Missing => {
+        match info::read_file(path) {
+            ArenaFile::Written { arena, .. } => return Some(arena),
+            ArenaFile::Missing => {
                 log::debug!("{} vanished before it could be read", path.display());
                 return None;
             }
-            ReadAttempt::NotReady(_) if stopping.load(Ordering::SeqCst) => return None,
-            ReadAttempt::NotReady(reason) if Instant::now() >= deadline => {
+            ArenaFile::Unsettled(_) if stopping.load(Ordering::SeqCst) => return None,
+            ArenaFile::Unsettled(reason) if Instant::now() >= deadline => {
                 log::warn!("gave up reading {}: {reason}", path.display());
                 return None;
             }
-            ReadAttempt::NotReady(reason) => {
+            ArenaFile::Unsettled(reason) => {
                 log::debug!("{} is not ready yet: {reason}", path.display());
             }
         }
@@ -382,6 +363,13 @@ mod tests {
 
     fn fixture() -> ArenaInfo {
         info::parse(FIXTURE).expect("the fixture parses")
+    }
+
+    fn fixture_in(folder: &Path) -> ArenaInfo {
+        ArenaInfo {
+            folder: Some(folder.to_path_buf()),
+            ..fixture()
+        }
     }
 
     fn replays() -> PathBuf {
@@ -611,7 +599,7 @@ mod tests {
         fs::write(&arena_file, FIXTURE).expect("the fixture is written");
         assert_eq!(
             events.recv_timeout(PATIENCE),
-            Ok(ArenaEvent::Started(fixture()))
+            Ok(ArenaEvent::Started(fixture_in(dir.path())))
         );
 
         fs::remove_file(&arena_file).expect("the fixture is removed");
@@ -629,7 +617,7 @@ mod tests {
 
         assert_eq!(
             events.recv_timeout(PATIENCE),
-            Ok(ArenaEvent::Started(fixture()))
+            Ok(ArenaEvent::Started(fixture_in(dir.path())))
         );
     }
 
@@ -658,7 +646,7 @@ mod tests {
 
         assert_eq!(
             events.recv_timeout(PATIENCE),
-            Ok(ArenaEvent::Started(fixture()))
+            Ok(ArenaEvent::Started(fixture_in(&version_folder)))
         );
     }
 
@@ -673,7 +661,7 @@ mod tests {
 
         assert_eq!(
             events.recv_timeout(PATIENCE),
-            Ok(ArenaEvent::Started(fixture()))
+            Ok(ArenaEvent::Started(fixture_in(&version_folder)))
         );
     }
 

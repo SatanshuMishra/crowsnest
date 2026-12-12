@@ -54,9 +54,11 @@
   );
   const availability = $derived({
     hasBattle: battle !== null,
-    busy: refreshing || snapshot?.phase === "loading",
+    busy: refreshing,
+    loading: snapshot?.phase === "loading",
     cooldown: cooldownSeconds(lastRefreshAt, now),
   });
+  const working = $derived(availability.busy || availability.loading);
 
   $effect(() => {
     const since = lastRefreshAt;
@@ -172,13 +174,13 @@
   {#if snapshot && titled}
     <div class="actions" inert={app.setup !== null}>
       <UpdateNotice />
-      {#if availability.cooldown > 0 && !availability.busy}
+      {#if availability.cooldown > 0 && !working}
         <span class="cooldown num" aria-hidden="true">{availability.cooldown}s</span>
       {/if}
       <IconButton
         icon="refresh"
         label={refreshLabel(availability)}
-        busy={availability.hasBattle && availability.busy}
+        busy={availability.hasBattle && working}
         disabled={!availability.hasBattle}
         aria-disabled={availability.hasBattle && !canRefresh(availability) ? "true" : undefined}
         onclick={refresh}

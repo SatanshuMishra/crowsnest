@@ -35,25 +35,26 @@ describe("cooldownSeconds", () => {
 });
 
 describe("refresh availability", () => {
+  const ready = { hasBattle: true, busy: false, loading: false, cooldown: 0 };
+
   it("allows a refresh only with a battle, nothing loading and no cooldown", () => {
-    expect(canRefresh({ hasBattle: true, busy: false, cooldown: 0 })).toBe(true);
-    expect(canRefresh({ hasBattle: false, busy: false, cooldown: 0 })).toBe(false);
-    expect(canRefresh({ hasBattle: true, busy: true, cooldown: 0 })).toBe(false);
-    expect(canRefresh({ hasBattle: true, busy: false, cooldown: 3 })).toBe(false);
+    expect(canRefresh(ready)).toBe(true);
+    expect(canRefresh({ ...ready, hasBattle: false })).toBe(false);
+    expect(canRefresh({ ...ready, busy: true })).toBe(false);
+    expect(canRefresh({ ...ready, cooldown: 3 })).toBe(false);
+  });
+
+  it("waits for the battle's first statistics before a refresh can start", () => {
+    expect(canRefresh({ ...ready, loading: true })).toBe(false);
+    expect(refreshLabel({ ...ready, loading: true })).toBe("Refresh statistics, available once loading finishes");
   });
 
   it("says why the button is unavailable", () => {
-    expect(refreshLabel({ hasBattle: false, busy: false, cooldown: 0 })).toBe(
-      "Refresh statistics, available once a battle loads",
-    );
-    expect(refreshLabel({ hasBattle: true, busy: true, cooldown: 8 })).toBe("Refreshing statistics");
-    expect(refreshLabel({ hasBattle: true, busy: false, cooldown: 1 })).toBe(
-      "Refresh statistics, available again in 1 second",
-    );
-    expect(refreshLabel({ hasBattle: true, busy: false, cooldown: 4 })).toBe(
-      "Refresh statistics, available again in 4 seconds",
-    );
-    expect(refreshLabel({ hasBattle: true, busy: false, cooldown: 0 })).toBe("Refresh statistics");
+    expect(refreshLabel({ ...ready, hasBattle: false })).toBe("Refresh statistics, available once a battle loads");
+    expect(refreshLabel({ ...ready, busy: true, loading: true, cooldown: 8 })).toBe("Refreshing statistics");
+    expect(refreshLabel({ ...ready, cooldown: 1 })).toBe("Refresh statistics, available again in 1 second");
+    expect(refreshLabel({ ...ready, cooldown: 4 })).toBe("Refresh statistics, available again in 4 seconds");
+    expect(refreshLabel(ready)).toBe("Refresh statistics");
   });
 });
 

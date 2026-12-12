@@ -14,11 +14,10 @@ use wowsunpack::data::Version;
 use wowsunpack::game_data::load_game_resources;
 use wowsunpack::rpc::entitydefs::EntitySpec;
 
-use crate::arena::info;
+use crate::arena::info::{self, ArenaFile};
 use crate::model::ArenaInfo;
 
 pub(crate) const REPLAY_FILE_NAME: &str = "temp.wowsreplay";
-const ARENA_FILE_NAME: &str = "tempArenaInfo.json";
 pub(crate) const CONTAINER_MAGIC: [u8; 4] = [0x12, 0x32, 0x34, 0x11];
 const READ_LIMIT: u64 = 1 << 20;
 pub(crate) const PARSER_STACK: usize = 256 << 20;
@@ -85,12 +84,16 @@ fn read_now(
     watch_root: &Path,
     arena: &ArenaInfo,
 ) -> Option<Divisions> {
-    battle_folders(watch_root, arena)
+    battle_folders(watch_root, arena, info::read_file)
         .iter()
         .find_map(|(folder, meta)| read_folder(specs, game_root, folder, meta, arena))
 }
 
-pub(crate) fn battle_folders(watch_root: &Path, arena: &ArenaInfo) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn battle_folders(
+    watch_root: &Path,
+    arena: &ArenaInfo,
+    read_arena_file: impl Fn(&Path) -> ArenaFile,
+) -> Vec<(PathBuf, Vec<u8>)> {
     let nested = fs::read_dir(watch_root)
         .into_iter()
         .flatten()
@@ -99,11 +102,15 @@ pub(crate) fn battle_folders(watch_root: &Path, arena: &ArenaInfo) -> Vec<(PathB
         .filter(|path| path.is_dir());
     iter::once(watch_root.to_path_buf())
         .chain(nested)
-        .filter_map(|folder| {
-            let meta = fs::read(folder.join(ARENA_FILE_NAME)).ok()?;
-            let written = info::parse(&meta).ok()?;
-            (written.fingerprint() == arena.fingerprint()).then_some((folder, meta))
-        })
+        .filter_map(
+            |folder| match read_arena_file(&folder.join(info::FILE_NAME)) {
+                ArenaFile::Written {
+                    meta,
+                    arena: written,
+                } if written.fingerprint() == arena.fingerprint() => Some((folder, meta)),
+                _ => None,
+            },
+        )
         .collect()
 }
 
@@ -279,6 +286,7 @@ mod tests {
                     ship_id: 4_000_000 + seat as u64,
                 })
                 .collect(),
+            folder: None,
         }
     }
 
@@ -431,12 +439,12 @@ mod tests {
         let earlier = ARENA_FILE.replace("29.10.2026 19:21:49", "28.10.2026 18:02:11");
         for (folder, contents) in [(&current, ARENA_FILE), (&left_over, earlier.as_str())] {
             fs::create_dir(folder).unwrap();
-            fs::write(folder.join(ARENA_FILE_NAME), contents).unwrap();
+            fs::write(folder.join(info::FILE_NAME), contents).unwrap();
             fs::write(folder.join(REPLAY_FILE_NAME), b"").unwrap();
         }
         fs::create_dir(root.path().join("no battle")).unwrap();
         let battle = info::parse(ARENA_FILE.as_bytes()).unwrap();
-        let folders: Vec<PathBuf> = battle_folders(root.path(), &battle)
+        let folders: Vec<PathBuf> = battle_folders(root.path(), &battle, info::read_file)
             .into_iter()
             .map(|(folder, _)| folder)
             .collect();

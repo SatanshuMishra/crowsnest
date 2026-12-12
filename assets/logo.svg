@@ -1,13 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="#19191b"/>
-  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="3"/>
-  <path d="M256 256L418.81 162A188 188 0 0 0 350 93.19Z" fill="#3fc6cf"/>
-  <path d="M256 256L350 93.19A188 188 0 0 0 256 68Z" fill="#3fc6cf" fill-opacity="0.45"/>
-  <path d="M256 256L256 68A188 188 0 0 0 162 93.19Z" fill="#3fc6cf" fill-opacity="0.18"/>
-  <circle cx="256" cy="256" r="108" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="16"/>
-  <circle cx="256" cy="256" r="188" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="16"/>
-  <circle cx="358.81" cy="149.54" r="31" fill="#19191b"/>
-  <circle cx="358.81" cy="149.54" r="24" fill="#ff6b6b"/>
-  <circle cx="134.77" cy="340.89" r="19" fill="#9a9a9e"/>
-  <circle cx="256" cy="256" r="30" fill="#f2f2f2"/>
+  <defs>
+    <clipPath id="plate"><rect x="24" y="24" width="464" height="464" rx="108"/></clipPath>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="#efe4cc"/>
+  <rect x="46" y="46" width="420" height="420" rx="88" fill="none" stroke="#3a2a1e" stroke-opacity="0.28" stroke-width="3"/>
+  <g clip-path="url(#plate)">
+    <line x1="128" y1="316" x2="60" y2="500" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <line x1="160" y1="336" x2="132" y2="500" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <line x1="384" y1="316" x2="452" y2="500" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <line x1="352" y1="336" x2="380" y2="500" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <line x1="122" y1="200" x2="248" y2="118" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <line x1="390" y1="200" x2="264" y2="118" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <line x1="104" y1="380" x2="152" y2="380" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+    <line x1="90" y1="420" x2="146" y2="420" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+    <line x1="75" y1="460" x2="139" y2="460" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+    <line x1="360" y1="380" x2="408" y2="380" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+    <line x1="366" y1="420" x2="422" y2="420" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+    <line x1="373" y1="460" x2="437" y2="460" stroke="#3a2a1e" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+    <polygon points="230,500 282,500 277,356 235,356" fill="#3a2a1e"/>
+    <rect x="245" y="66" width="22" height="214" fill="#3a2a1e"/>
+    <circle cx="256" cy="62" r="14" fill="#3a2a1e"/>
+    <path d="M267 76 C324 64 372 98 434 82 L410 102 L438 122 C372 132 324 100 267 112 Z" fill="#1f8a92"/>
+    <path d="M118 292 L394 292 Q372 344 298 360 L214 360 Q140 344 118 292 Z" fill="#5c4330"/>
+    <path d="M140 316 Q256 332 372 316" fill="none" stroke="#efe4cc" stroke-width="6"/>
+    <rect x="102" y="270" width="308" height="24" rx="6" fill="#3a2a1e"/>
+    <rect x="126" y="212" width="14" height="60" fill="#3a2a1e"/>
+    <rect x="174" y="212" width="14" height="60" fill="#3a2a1e"/>
+    <rect x="222" y="212" width="14" height="60" fill="#3a2a1e"/>
+    <rect x="276" y="212" width="14" height="60" fill="#3a2a1e"/>
+    <rect x="324" y="212" width="14" height="60" fill="#3a2a1e"/>
+    <rect x="372" y="212" width="14" height="60" fill="#3a2a1e"/>
+    <rect x="112" y="196" width="288" height="20" rx="6" fill="#3a2a1e"/>
+  </g>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="#000000" stroke-opacity="0.12" stroke-width="3"/>
 </svg>

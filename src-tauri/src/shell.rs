@@ -13,6 +13,7 @@ pub fn log_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .level(log::LevelFilter::Info)
         .level_for("tao", log::LevelFilter::Warn)
         .level_for("reqwest", log::LevelFilter::Warn)
+        .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
         .max_file_size(2_000_000)
         .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
         .targets([

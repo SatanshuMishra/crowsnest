@@ -2,22 +2,38 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Region, Ship};
-use crate::wg::client::{WgClient, WgError};
+use crate::wg::client::{WgClient, WgError, every_ship, is_transient, retry_while};
+
+const PAGE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShipCatalog {
     ships: HashMap<u64, Ship>,
+    stale: bool,
 }
 
 impl ShipCatalog {
     pub fn from_ships(ships: Vec<Ship>) -> ShipCatalog {
         ShipCatalog {
             ships: ships.into_iter().map(|ship| (ship.id, ship)).collect(),
+            stale: false,
         }
+    }
+
+    pub(crate) fn stale_copy(ships: Vec<Ship>) -> ShipCatalog {
+        ShipCatalog {
+            stale: true,
+            ..ShipCatalog::from_ships(ships)
+        }
+    }
+
+    pub fn is_stale(&self) -> bool {
+        self.stale
     }
 
     pub fn get(&self, ship_id: u64) -> Option<&Ship> {
@@ -42,10 +58,39 @@ impl ShipCatalog {
             cache_path(cache_dir, client.region()),
             game_version,
             required,
-            || client.ships(),
+            || {
+                every_ship(|page_no| {
+                    page_patiently(&PAGE_RETRY_DELAYS, page_no, move || {
+                        client.ships_page(page_no)
+                    })
+                })
+            },
         )
         .await
     }
+}
+
+async fn page_patiently<T, F, Fut>(
+    delays: &[Duration],
+    page_no: u32,
+    attempt: F,
+) -> Result<T, WgError>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<T, WgError>>,
+{
+    retry_while(
+        delays,
+        is_transient,
+        |error, delay| {
+            log::info!(
+                "ship list page {page_no} failed ({error}); trying again in {} ms",
+                delay.as_millis()
+            )
+        },
+        attempt,
+    )
+    .await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,8 +141,11 @@ where
             }
             Err(error) => match stale {
                 Some(cached) => {
-                    log::warn!("ship catalog refresh failed, using the cached copy: {error}");
-                    Ok(ShipCatalog::from_ships(cached.ships))
+                    log::warn!(
+                        "ship catalog refresh for game version {game_version} failed ({error}); using the cached copy from game version {}",
+                        cached.game_version
+                    );
+                    Ok(ShipCatalog::stale_copy(cached.ships))
                 }
                 None => Err(error),
             },
@@ -231,6 +279,7 @@ mod tests {
         .await
         .expect("catalog");
         assert!(!fetched.get());
+        assert!(!catalog.is_stale());
         assert_eq!(catalog.len(), 2);
         assert_eq!(
             names(&catalog, &[1, 2]),
@@ -255,6 +304,7 @@ mod tests {
                 Some("Fetched Three".to_owned())
             ]
         );
+        assert!(!catalog.is_stale());
         let stored = read_cache(&path).expect("rewritten cache");
         assert_eq!(stored.game_version, CURRENT_VERSION);
         assert_eq!(stored.ships.len(), 2);
@@ -285,6 +335,7 @@ mod tests {
         .await
         .expect("older catalog");
         assert_eq!(names(&catalog, &[1]), vec![Some("Cached One".to_owned())]);
+        assert!(catalog.is_stale());
         let untouched = read_cache(&path).expect("older cache kept");
         assert_eq!(untouched.game_version, PREVIOUS_VERSION);
     }
@@ -344,6 +395,74 @@ mod tests {
         assert_eq!(
             names(&with_cache, &[1]),
             vec![Some("Cached One".to_owned())]
+        );
+        assert!(with_cache.is_stale());
+    }
+
+    #[tokio::test]
+    async fn a_current_cache_missing_a_required_ship_is_stale_when_the_refresh_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = cache_file_in(&dir);
+        write_cache_file(&path, CURRENT_VERSION, &[(1, "Cached One")]);
+        let catalog = load_or_fetch(path, CURRENT_VERSION, &[1, 9], || async {
+            Err(WgError::TimedOut)
+        })
+        .await
+        .expect("cached catalog");
+        assert!(catalog.is_stale());
+    }
+
+    const QUICK_DELAYS: [Duration; 2] = [Duration::from_millis(2), Duration::from_millis(4)];
+
+    #[tokio::test]
+    async fn a_failed_page_is_asked_for_again_at_most_twice() {
+        let attempts = Cell::new(0);
+        let started = tokio::time::Instant::now();
+        let outcome: Result<u32, WgError> = page_patiently(&QUICK_DELAYS, 2, || {
+            attempts.set(attempts.get() + 1);
+            async { Err(WgError::Unavailable("busy".to_owned())) }
+        })
+        .await;
+        assert_eq!(outcome, Err(WgError::Unavailable("busy".to_owned())));
+        assert_eq!(attempts.get(), 3);
+        assert!(started.elapsed() >= QUICK_DELAYS[0] + QUICK_DELAYS[1]);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_answers_on_a_later_attempt_is_used() {
+        let attempts = Cell::new(0);
+        let outcome = page_patiently(&QUICK_DELAYS, 4, || {
+            attempts.set(attempts.get() + 1);
+            let attempt = attempts.get();
+            async move {
+                if attempt < 3 {
+                    Err(WgError::TimedOut)
+                } else {
+                    Ok(attempt)
+                }
+            }
+        })
+        .await;
+        assert_eq!(outcome, Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_page_refused_for_good_is_not_asked_for_again() {
+        let attempts = Cell::new(0);
+        let outcome: Result<u32, WgError> = page_patiently(&QUICK_DELAYS, 1, || {
+            attempts.set(attempts.get() + 1);
+            async { Err(WgError::InvalidApplicationId) }
+        })
+        .await;
+        assert_eq!(outcome, Err(WgError::InvalidApplicationId));
+        assert_eq!(attempts.get(), 1);
+    }
+
+    #[test]
+    fn page_retries_wait_about_one_then_two_seconds() {
+        assert_eq!(
+            PAGE_RETRY_DELAYS,
+            [Duration::from_secs(1), Duration::from_secs(2)]
         );
     }
 }

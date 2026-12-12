@@ -208,6 +208,24 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 11,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "New icon",
+        body: "Find Crowsnest in the taskbar and Start menu by its new icon, a galleon’s fighting top drawn like an old sea chart.",
+        hero: { kind: "glyphs", icons: ["anchor"] },
+        wash: "amber",
+      },
+      {
+        title: "Steadier statistics",
+        body: "When Wargaming stumbles, missing rows in the battle table fill in on their own, and This battle still shows captain builds after you are sunk.",
+        hero: { kind: "glyphs", icons: ["refresh"] },
+        wash: "teal",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

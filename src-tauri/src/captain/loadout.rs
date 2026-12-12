@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::Read;
 use std::iter;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::thread;
+use std::time::Duration;
 
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, oneshot, watch};
 use wows_replays::ReplayFile;
 use wows_replays::analyzer::arena_scan::scan_arena_state;
 use wows_replays::packet2::{PacketType, Parser};
@@ -19,6 +21,7 @@ use wowsunpack::rpc::typedefs::ArgValue;
 use crate::arena::division::{
     CONTAINER_MAGIC, PARSER_STACK, REPLAY_FILE_NAME, SpecCache, battle_folders,
 };
+use crate::arena::info::{self, ArenaFile};
 use crate::model::{ArenaInfo, Battle, CaptainBuild, CaptainReport, Player, ShipClass};
 
 pub const REPLAY_MISSING: &str = "Crowsnest could not find this battle’s replay file.";
@@ -27,6 +30,14 @@ pub const GAME_FILES_UNREADABLE: &str =
     "Crowsnest could not read the game files for this battle’s game version.";
 pub const ROSTER_NOT_WRITTEN: &str =
     "The game has not written this battle’s player list yet. Open this tab again in a moment.";
+pub const REPLAY_STILL_FINISHING: &str =
+    "The game is still finishing this battle’s replay. Open this tab again after the battle ends.";
+
+const RETRY_PAUSE: Duration = Duration::from_secs(3);
+const RETRY_WINDOW: Duration = Duration::from_secs(90);
+const ARENA_READ_ATTEMPTS: usize = 3;
+const ARENA_READ_PAUSE: Duration = Duration::from_millis(250);
+const FINISHED_REPLAY_EXTENSION: &str = "wowsreplay";
 
 const REPLAY_READ_LIMIT: u64 = 64 << 20;
 const VEHICLE_ENTITY: &str = "Vehicle";
@@ -120,14 +131,84 @@ struct ReplaySource {
     length: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Stage {
+    Live,
+    Finished,
+}
+
+enum Located {
+    Live(ReplaySource),
+    Waiting(PathBuf),
+    Unsettled(Miss),
+    Gone,
+}
+
+struct Sources {
+    specs: Arc<SpecCache>,
+    game_root: PathBuf,
+    watch_root: PathBuf,
+}
+
+#[derive(Debug)]
+struct Miss {
+    message: &'static str,
+    reason: String,
+}
+
+enum Attempt {
+    Read(Arc<Sightings>),
+    Failed(Miss),
+    Pending(Miss),
+}
+
 struct Remembered {
     battle_id: String,
     length: u64,
     sightings: Arc<Sightings>,
 }
 
+type Outcome = Result<Arc<Sightings>, &'static str>;
+
+struct Lookup {
+    battle_id: String,
+    outcome: watch::Receiver<Option<Outcome>>,
+}
+
+enum Role<'a> {
+    Lead(Leading<'a>),
+    Follow(watch::Receiver<Option<Outcome>>),
+}
+
+struct Leading<'a> {
+    slot: &'a std::sync::Mutex<Option<Lookup>>,
+    outcome: watch::Sender<Option<Outcome>>,
+}
+
+impl Leading<'_> {
+    fn finish(self, found: Outcome) {
+        self.outcome.send_replace(Some(found));
+    }
+}
+
+impl Drop for Leading<'_> {
+    fn drop(&mut self) {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let ours = slot
+            .as_ref()
+            .is_some_and(|lookup| lookup.outcome.same_channel(&self.outcome.subscribe()));
+        if ours {
+            *slot = None;
+        }
+    }
+}
+
 #[derive(Default)]
-pub struct CaptainReader(Mutex<Option<Remembered>>);
+pub struct CaptainReader {
+    remembered: Mutex<Option<Remembered>>,
+    last_logged: Mutex<Option<String>>,
+    lookup: std::sync::Mutex<Option<Lookup>>,
+}
 
 impl CaptainReader {
     pub async fn report(
@@ -137,9 +218,12 @@ impl CaptainReader {
         watch_root: PathBuf,
         battle: Battle,
     ) -> Result<CaptainReport, &'static str> {
-        let sightings = self
-            .sightings(specs, game_root, watch_root, &battle)
-            .await?;
+        let sources = Sources {
+            specs,
+            game_root,
+            watch_root,
+        };
+        let sightings = self.sightings(&sources, &battle).await?;
         Ok(CaptainReport {
             battle_id: battle.id.clone(),
             build: sightings.build,
@@ -154,9 +238,12 @@ impl CaptainReader {
         watch_root: PathBuf,
         battle: Battle,
     ) -> Result<AlliedBuilds, &'static str> {
-        let sightings = self
-            .sightings(specs, game_root, watch_root, &battle)
-            .await?;
+        let sources = Sources {
+            specs,
+            game_root,
+            watch_root,
+        };
+        let sightings = self.sightings(&sources, &battle).await?;
         Ok(AlliedBuilds {
             battle_id: battle.id.clone(),
             version: sightings.version,
@@ -166,33 +253,217 @@ impl CaptainReader {
 
     async fn sightings(
         &self,
-        specs: Arc<SpecCache>,
-        game_root: PathBuf,
-        watch_root: PathBuf,
+        sources: &Sources,
         battle: &Battle,
     ) -> Result<Arc<Sightings>, &'static str> {
-        let arena = battle.arena.clone();
-        let source = tokio::task::spawn_blocking(move || locate(&watch_root, &arena))
+        self.sightings_pausing(sources, battle, tokio::time::sleep)
             .await
-            .ok()
-            .flatten()
-            .ok_or(REPLAY_MISSING)?;
-        let mut remembered = self.0.lock().await;
-        let unchanged = remembered
-            .as_ref()
-            .filter(|memo| memo.battle_id == battle.id && memo.length == source.length)
-            .map(|memo| Arc::clone(&memo.sightings));
-        if let Some(sightings) = unchanged {
-            return Ok(sightings);
+    }
+
+    async fn sightings_pausing<Pause, Paused>(
+        &self,
+        sources: &Sources,
+        battle: &Battle,
+        pause: Pause,
+    ) -> Outcome
+    where
+        Pause: Fn(Duration) -> Paused,
+        Paused: Future<Output = ()>,
+    {
+        loop {
+            match self.join(&battle.id) {
+                Role::Lead(leading) => {
+                    let found = self.retried(sources, battle, &pause).await;
+                    leading.finish(found.clone());
+                    return found;
+                }
+                Role::Follow(mut outcome) => {
+                    let settled = outcome
+                        .wait_for(Option::is_some)
+                        .await
+                        .ok()
+                        .and_then(|seen| (*seen).clone());
+                    if let Some(found) = settled {
+                        return found;
+                    }
+                }
+            }
         }
-        let length = source.length;
-        let sightings = Arc::new(read_off_thread(specs, game_root, source).await?);
-        *remembered = Some(Remembered {
-            battle_id: battle.id.clone(),
-            length,
-            sightings: Arc::clone(&sightings),
+    }
+
+    fn join(&self, battle_id: &str) -> Role<'_> {
+        let mut slot = self.lookup.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(lookup) = slot.as_ref().filter(|lookup| lookup.battle_id == battle_id) {
+            return Role::Follow(lookup.outcome.clone());
+        }
+        let (outcome, receiver) = watch::channel(None);
+        *slot = Some(Lookup {
+            battle_id: battle_id.to_owned(),
+            outcome: receiver,
         });
-        Ok(sightings)
+        Role::Lead(Leading {
+            slot: &self.lookup,
+            outcome,
+        })
+    }
+
+    async fn retried<Pause, Paused>(
+        &self,
+        sources: &Sources,
+        battle: &Battle,
+        pause: &Pause,
+    ) -> Outcome
+    where
+        Pause: Fn(Duration) -> Paused,
+        Paused: Future<Output = ()>,
+    {
+        let mut retries_made = 0;
+        loop {
+            match (
+                self.attempt(sources, battle).await,
+                pause_before_retry(retries_made),
+            ) {
+                (Attempt::Read(sightings), _) => return Ok(sightings),
+                (Attempt::Pending(_), Some(wait)) => {
+                    pause(wait).await;
+                    retries_made += 1;
+                }
+                (Attempt::Pending(miss) | Attempt::Failed(miss), _) => {
+                    return Err(self.reported(&battle.arena, retries_made, miss).await);
+                }
+            }
+        }
+    }
+
+    async fn attempt(&self, sources: &Sources, battle: &Battle) -> Attempt {
+        let arena = battle.arena.clone();
+        let in_folder = off_runtime(move || in_battle_folder(&arena))
+            .await
+            .flatten();
+        let located = match in_folder {
+            Some(located) => located,
+            None if battle.arena.folder.is_some() && self.remembers(&battle.id).await => {
+                Located::Gone
+            }
+            None => {
+                let arena = battle.arena.clone();
+                let watch_root = sources.watch_root.clone();
+                off_runtime(move || searched(&watch_root, &arena))
+                    .await
+                    .unwrap_or(Located::Gone)
+            }
+        };
+        self.resolve(sources, battle, located).await
+    }
+
+    async fn remembers(&self, battle_id: &str) -> bool {
+        self.remembered
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|memo| memo.battle_id == battle_id)
+    }
+
+    async fn resolve(&self, sources: &Sources, battle: &Battle, located: Located) -> Attempt {
+        let mut remembered = self.remembered.lock().await;
+        let known = remembered
+            .as_ref()
+            .filter(|memo| memo.battle_id == battle.id)
+            .map(|memo| (memo.length, Arc::clone(&memo.sightings)));
+        let (source, stage) = match (located, known.clone()) {
+            (Located::Live(source), _) => (source, Stage::Live),
+            (Located::Waiting(_) | Located::Unsettled(_) | Located::Gone, Some((_, sightings))) => {
+                return Attempt::Read(sightings);
+            }
+            (Located::Waiting(folder), None) => return Attempt::Pending(waiting_in(&folder)),
+            (Located::Unsettled(miss), None) => return Attempt::Pending(miss),
+            (Located::Gone, None) => {
+                let arena = battle.arena.clone();
+                match off_runtime(move || finished_source(&arena))
+                    .await
+                    .unwrap_or_else(|| Err(unchecked()))
+                {
+                    Ok(source) => (source, Stage::Finished),
+                    Err(miss) => return Attempt::Failed(miss),
+                }
+            }
+        };
+        if let Some((_, sightings)) = known
+            .as_ref()
+            .filter(|(length, _)| *length == source.length)
+        {
+            return Attempt::Read(Arc::clone(sightings));
+        }
+        let replay = source.replay.clone();
+        let length = source.length;
+        let read = read_off_thread(
+            Arc::clone(&sources.specs),
+            sources.game_root.clone(),
+            source,
+        )
+        .await;
+        match (read, known) {
+            (Ok(sightings), _) => {
+                let sightings = Arc::new(sightings);
+                *remembered = Some(Remembered {
+                    battle_id: battle.id.clone(),
+                    length,
+                    sightings: Arc::clone(&sightings),
+                });
+                Attempt::Read(sightings)
+            }
+            (Err(_), Some((_, sightings))) => Attempt::Read(sightings),
+            (Err(message), None) => after_failed_read(stage, &replay, message),
+        }
+    }
+
+    async fn reported(&self, arena: &ArenaInfo, retries_made: u32, miss: Miss) -> &'static str {
+        let line = format!(
+            "captain lookup failed for the battle on {:?} at {:?} after {retries_made} retries: {}",
+            arena.map_display_name, arena.started_at, miss.reason
+        );
+        let mut last_logged = self.last_logged.lock().await;
+        if last_logged.as_deref() != Some(line.as_str()) {
+            log::info!("{line}");
+            *last_logged = Some(line);
+        }
+        miss.message
+    }
+}
+
+async fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
+fn pause_before_retry(retries_made: u32) -> Option<Duration> {
+    (RETRY_PAUSE * (retries_made + 1) <= RETRY_WINDOW).then_some(RETRY_PAUSE)
+}
+
+fn after_failed_read(stage: Stage, replay: &Path, message: &'static str) -> Attempt {
+    let miss = Miss {
+        message,
+        reason: format!("{} could not be read: {message}", replay.display()),
+    };
+    match stage {
+        Stage::Live if message != GAME_FILES_UNREADABLE => Attempt::Pending(miss),
+        Stage::Live | Stage::Finished => Attempt::Failed(miss),
+    }
+}
+
+fn waiting_in(folder: &Path) -> Miss {
+    Miss {
+        message: REPLAY_MISSING,
+        reason: format!(
+            "{REPLAY_FILE_NAME} has not appeared beside the arena file in {}",
+            folder.display()
+        ),
+    }
+}
+
+fn unchecked() -> Miss {
+    Miss {
+        message: REPLAY_MISSING,
+        reason: "the battle’s folder could not be checked for its finished replay".into(),
     }
 }
 
@@ -205,18 +476,122 @@ fn players_of(battle: &Battle) -> Vec<&Player> {
         .collect()
 }
 
-fn locate(watch_root: &Path, arena: &ArenaInfo) -> Option<ReplaySource> {
-    battle_folders(watch_root, arena)
+fn in_battle_folder(arena: &ArenaInfo) -> Option<Located> {
+    let folder = arena.folder.clone()?;
+    match read_patiently(&folder.join(info::FILE_NAME)) {
+        ArenaFile::Written {
+            meta,
+            arena: written,
+        } if written.fingerprint() == arena.fingerprint() => Some(located_in(folder, meta)),
+        ArenaFile::Unsettled(reason) => Some(Located::Unsettled(unsettled_in(&folder, &reason))),
+        _ => None,
+    }
+}
+
+fn unsettled_in(folder: &Path, reason: &str) -> Miss {
+    Miss {
+        message: REPLAY_MISSING,
+        reason: format!(
+            "{} in {} could not be read: {reason}",
+            info::FILE_NAME,
+            folder.display()
+        ),
+    }
+}
+
+fn searched(watch_root: &Path, arena: &ArenaInfo) -> Located {
+    battle_folders(watch_root, arena, read_patiently)
         .into_iter()
-        .find_map(|(folder, meta)| {
-            let replay = folder.join(REPLAY_FILE_NAME);
-            let length = fs::metadata(&replay).ok()?.len();
-            Some(ReplaySource {
-                replay,
-                meta,
-                length,
-            })
-        })
+        .map(|(folder, meta)| located_in(folder, meta))
+        .min_by_key(|located| !matches!(located, Located::Live(_)))
+        .unwrap_or(Located::Gone)
+}
+
+fn located_in(folder: PathBuf, meta: Vec<u8>) -> Located {
+    let replay = folder.join(REPLAY_FILE_NAME);
+    match fs::metadata(&replay) {
+        Ok(found) if found.is_file() => Located::Live(ReplaySource {
+            replay,
+            meta,
+            length: found.len(),
+        }),
+        _ => Located::Waiting(folder),
+    }
+}
+
+fn read_patiently(path: &Path) -> ArenaFile {
+    patiently(
+        ARENA_READ_ATTEMPTS,
+        || thread::sleep(ARENA_READ_PAUSE),
+        || info::read_file(path),
+    )
+}
+
+fn patiently(attempts: usize, pause: impl Fn(), read: impl Fn() -> ArenaFile) -> ArenaFile {
+    (1..attempts).fold(read(), |seen, _| match seen {
+        ArenaFile::Unsettled(_) => {
+            pause();
+            read()
+        }
+        settled => settled,
+    })
+}
+
+fn finished_source(arena: &ArenaInfo) -> Result<ReplaySource, Miss> {
+    let folder = arena.folder.as_deref().ok_or_else(|| Miss {
+        message: REPLAY_MISSING,
+        reason: "no folder holds this battle’s arena file and the watcher named none".into(),
+    })?;
+    let name = finished_replay_name(arena).ok_or_else(|| Miss {
+        message: REPLAY_MISSING,
+        reason: format!(
+            "no replay file name follows from the battle start {:?}, ship {:?} and map {:?}",
+            arena.started_at, arena.player_vehicle, arena.map_name
+        ),
+    })?;
+    let replay = folder.join(name);
+    match fs::metadata(&replay) {
+        Ok(found) if found.is_file() => Ok(ReplaySource {
+            replay,
+            meta: Vec::new(),
+            length: found.len(),
+        }),
+        _ => Err(Miss {
+            message: REPLAY_STILL_FINISHING,
+            reason: format!(
+                "the temporary files are gone and {} is not written yet",
+                replay.display()
+            ),
+        }),
+    }
+}
+
+fn finished_replay_name(arena: &ArenaInfo) -> Option<String> {
+    let (date, time) = arena.started_at.split_once('T')?;
+    let map = arena
+        .map_name
+        .rsplit('/')
+        .next()
+        .filter(|map| is_replay_name_part(map))?;
+    let vehicle =
+        Some(arena.player_vehicle.as_str()).filter(|vehicle| is_replay_name_part(vehicle))?;
+    Some(format!(
+        "{}_{}_{vehicle}_{map}.{FINISHED_REPLAY_EXTENSION}",
+        digits_of(date, 8)?,
+        digits_of(time, 6)?
+    ))
+}
+
+fn is_replay_name_part(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn digits_of(part: &str, count: usize) -> Option<String> {
+    let digits: String = part.chars().filter(|c| !matches!(c, '-' | ':')).collect();
+    (digits.len() == count && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(digits)
 }
 
 async fn read_off_thread(
@@ -695,12 +1070,15 @@ fn integer(value: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::future;
+
     use pickled::Value;
     use wows_replays::packet2::{BasePlayerCreatePacket, EntityCreatePacket, Rot3, Vec3};
     use wows_replays::types::EntityId;
 
     use super::*;
-    use crate::model::{PlayerStats, Relation, Ship};
+    use crate::model::{PlayerStats, Relation, Ship, StatSource, Team};
 
     const SHIP_ID: u64 = 4_181_895_088;
     const CREW_ID: u64 = 3_865_224_400;
@@ -1569,5 +1947,427 @@ mod tests {
                 }
             ))
         );
+    }
+
+    const ARENA_FILE: &str = include_str!("../arena/fixtures/tempArenaInfo.json");
+    const FINISHED_NAME: &str = "20261029_192149_PRSB108-Vladivostok_38_Canada.wowsreplay";
+    const VERSION_FOLDER: &str = "15.11.0.0";
+
+    type Looked = (Result<Arc<Sightings>, &'static str>, Vec<Duration>);
+
+    fn arena_in(folder: Option<&Path>) -> ArenaInfo {
+        ArenaInfo {
+            folder: folder.map(Path::to_path_buf),
+            ..info::parse(ARENA_FILE.as_bytes()).unwrap()
+        }
+    }
+
+    fn battle_in(folder: Option<&Path>) -> Battle {
+        let arena = arena_in(folder);
+        Battle {
+            id: arena.fingerprint(),
+            region: None,
+            arena,
+            stat_source: StatSource::RANDOM,
+            allies: Team::of(Vec::new()),
+            enemies: Team::of(Vec::new()),
+        }
+    }
+
+    fn sources_under(root: &Path) -> Sources {
+        Sources {
+            specs: Arc::new(SpecCache::default()),
+            game_root: root.join("game"),
+            watch_root: root.to_path_buf(),
+        }
+    }
+
+    fn earlier_arena_file() -> String {
+        ARENA_FILE.replace("29.10.2026 19:21:49", "28.10.2026 18:02:11")
+    }
+
+    fn holding(folder: &Path, arena_file: &str, replay: Option<&[u8]>) {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join(info::FILE_NAME), arena_file).unwrap();
+        if let Some(stream) = replay {
+            fs::write(folder.join(REPLAY_FILE_NAME), stream).unwrap();
+        }
+    }
+
+    fn reader() -> CaptainReader {
+        CaptainReader::default()
+    }
+
+    fn remembering(battle: &Battle) -> (CaptainReader, Arc<Sightings>) {
+        let sightings = Arc::new(Sightings {
+            build: 13_699_633,
+            version: current_version(),
+            roster: Vec::new(),
+            vehicles: Vehicles::new(),
+        });
+        let reader = CaptainReader {
+            remembered: Mutex::new(Some(Remembered {
+                battle_id: battle.id.clone(),
+                length: 1,
+                sightings: Arc::clone(&sightings),
+            })),
+            ..CaptainReader::default()
+        };
+        (reader, sightings)
+    }
+
+    async fn looked_up_while(
+        reader: &CaptainReader,
+        root: &Path,
+        battle: &Battle,
+        on_pause: impl Fn(),
+    ) -> Looked {
+        let pauses = RefCell::new(Vec::new());
+        let found = reader
+            .sightings_pausing(&sources_under(root), battle, |wait| {
+                on_pause();
+                pauses.borrow_mut().push(wait);
+                future::ready(())
+            })
+            .await;
+        (found, pauses.into_inner())
+    }
+
+    async fn looked_up(reader: &CaptainReader, root: &Path, battle: &Battle) -> Looked {
+        looked_up_while(reader, root, battle, || {}).await
+    }
+
+    fn is_remembered(
+        found: &Result<Arc<Sightings>, &'static str>,
+        remembered: &Arc<Sightings>,
+    ) -> bool {
+        found
+            .as_ref()
+            .is_ok_and(|sightings| Arc::ptr_eq(sightings, remembered))
+    }
+
+    #[test]
+    fn the_finished_replay_is_named_from_the_battle_start_the_ship_and_the_map() {
+        assert_eq!(
+            finished_replay_name(&arena_in(None)).as_deref(),
+            Some(FINISHED_NAME)
+        );
+        let zigzag = ArenaInfo {
+            started_at: "2026-12-12T14:57:32".into(),
+            player_vehicle: "PVSD010-20-de-Julio".into(),
+            map_name: "spaces/45_Zigzag".into(),
+            ..arena_in(None)
+        };
+        assert_eq!(
+            finished_replay_name(&zigzag).as_deref(),
+            Some("20261212_145732_PVSD010-20-de-Julio_45_Zigzag.wowsreplay")
+        );
+        for unnamed in [
+            ArenaInfo {
+                started_at: "29.10.2026 19:21:49".into(),
+                ..arena_in(None)
+            },
+            ArenaInfo {
+                player_vehicle: "../PRSB108-Vladivostok".into(),
+                ..arena_in(None)
+            },
+            ArenaInfo {
+                player_vehicle: "PASB001-X:stream".into(),
+                ..arena_in(None)
+            },
+            ArenaInfo {
+                map_name: "spaces/..\\Canada".into(),
+                ..arena_in(None)
+            },
+            ArenaInfo {
+                player_vehicle: String::new(),
+                ..arena_in(None)
+            },
+            ArenaInfo {
+                map_name: String::new(),
+                ..arena_in(None)
+            },
+        ] {
+            assert_eq!(finished_replay_name(&unnamed), None, "{unnamed:?}");
+        }
+    }
+
+    #[test]
+    fn a_retry_comes_every_three_seconds_and_the_last_ninety_seconds_after_the_first_try() {
+        let pauses: Vec<Duration> = (0..).map_while(pause_before_retry).collect();
+        assert_eq!(pauses, vec![Duration::from_secs(3); 30]);
+        assert_eq!(pauses.iter().sum::<Duration>(), Duration::from_secs(90));
+    }
+
+    #[test]
+    fn a_live_replay_not_readable_yet_is_tried_again_and_every_other_failure_is_final() {
+        let replay = Path::new(REPLAY_FILE_NAME);
+        for message in [REPLAY_UNREADABLE, ROSTER_NOT_WRITTEN] {
+            assert!(
+                matches!(after_failed_read(Stage::Live, replay, message), Attempt::Pending(miss) if miss.message == message),
+                "{message}"
+            );
+        }
+        assert!(matches!(
+            after_failed_read(Stage::Live, replay, GAME_FILES_UNREADABLE),
+            Attempt::Failed(miss) if miss.message == GAME_FILES_UNREADABLE
+        ));
+        for message in [REPLAY_UNREADABLE, ROSTER_NOT_WRITTEN, GAME_FILES_UNREADABLE] {
+            assert!(
+                matches!(after_failed_read(Stage::Finished, replay, message), Attempt::Failed(miss) if miss.message == message),
+                "{message}"
+            );
+        }
+    }
+
+    fn read_through(answers: Vec<ArenaFile>) -> (ArenaFile, usize, usize) {
+        let remaining = RefCell::new(answers.into_iter());
+        let reads = Cell::new(0);
+        let pauses = Cell::new(0);
+        let settled = patiently(
+            ARENA_READ_ATTEMPTS,
+            || pauses.set(pauses.get() + 1),
+            || {
+                reads.set(reads.get() + 1);
+                remaining.borrow_mut().next().unwrap_or(ArenaFile::Missing)
+            },
+        );
+        (settled, reads.get(), pauses.get())
+    }
+
+    #[test]
+    fn an_arena_file_still_being_written_is_read_again_briefly_and_a_missing_one_is_not() {
+        let written = || ArenaFile::Written {
+            meta: ARENA_FILE.as_bytes().to_vec(),
+            arena: arena_in(None),
+        };
+        let unsettled = || ArenaFile::Unsettled("tempArenaInfo.json is not valid JSON yet".into());
+
+        let (settled, reads, pauses) = read_through(vec![unsettled(), written()]);
+        assert!(matches!(settled, ArenaFile::Written { .. }));
+        assert_eq!((reads, pauses), (2, 1));
+
+        let (settled, reads, pauses) = read_through((0..5).map(|_| unsettled()).collect());
+        assert!(matches!(settled, ArenaFile::Unsettled(_)));
+        assert_eq!(
+            (reads, pauses),
+            (ARENA_READ_ATTEMPTS, ARENA_READ_ATTEMPTS - 1)
+        );
+
+        let (settled, reads, pauses) = read_through(vec![ArenaFile::Missing, written()]);
+        assert!(matches!(settled, ArenaFile::Missing));
+        assert_eq!((reads, pauses), (1, 0));
+    }
+
+    #[test]
+    fn the_folder_the_watcher_named_is_read_before_any_other_holding_the_battle() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(root.path(), ARENA_FILE, Some(b"stream at the top"));
+        holding(&named, ARENA_FILE, Some(b"stream in the version folder"));
+        let arena = arena_in(Some(&named));
+
+        let Some(Located::Live(found)) = in_battle_folder(&arena) else {
+            panic!("the named folder holds this battle");
+        };
+        assert_eq!(found.replay, named.join(REPLAY_FILE_NAME));
+        assert_eq!(found.meta, ARENA_FILE.as_bytes());
+        let Located::Live(searched_first) = searched(root.path(), &arena) else {
+            panic!("the search finds this battle");
+        };
+        assert_eq!(searched_first.replay, root.path().join(REPLAY_FILE_NAME));
+    }
+
+    #[test]
+    fn a_named_folder_that_no_longer_holds_the_battle_falls_back_to_the_search() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        let elsewhere = root.path().join("15.10.0.0");
+        holding(&named, &earlier_arena_file(), Some(b"another battle"));
+        holding(&elsewhere, ARENA_FILE, Some(b"this battle"));
+        let arena = arena_in(Some(&named));
+
+        assert!(in_battle_folder(&arena).is_none());
+        let Located::Live(found) = searched(root.path(), &arena) else {
+            panic!("the search finds this battle");
+        };
+        assert_eq!(found.replay, elsewhere.join(REPLAY_FILE_NAME));
+    }
+
+    #[test]
+    fn the_search_prefers_a_folder_whose_replay_has_appeared() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join(VERSION_FOLDER);
+        holding(root.path(), ARENA_FILE, None);
+        holding(&elsewhere, ARENA_FILE, Some(b"this battle"));
+
+        let Located::Live(found) = searched(root.path(), &arena_in(None)) else {
+            panic!("the search finds this battle");
+        };
+        assert_eq!(found.replay, elsewhere.join(REPLAY_FILE_NAME));
+        assert!(matches!(
+            searched(&elsewhere.join("empty"), &arena_in(None)),
+            Located::Gone
+        ));
+    }
+
+    #[tokio::test]
+    async fn what_was_read_answers_once_the_battle_files_are_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        fs::create_dir(&named).unwrap();
+        fs::write(named.join(FINISHED_NAME), b"not a replay").unwrap();
+        let battle = battle_in(Some(&named));
+        let (reader, remembered) = remembering(&battle);
+
+        let (found, pauses) = looked_up(&reader, root.path(), &battle).await;
+
+        assert!(is_remembered(&found, &remembered));
+        assert!(pauses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_was_read_answers_when_the_replay_is_deleted_before_the_arena_file() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(&named, ARENA_FILE, None);
+        let battle = battle_in(Some(&named));
+        let (reader, remembered) = remembering(&battle);
+
+        let (found, pauses) = looked_up(&reader, root.path(), &battle).await;
+
+        assert!(is_remembered(&found, &remembered));
+        assert!(pauses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_was_read_answers_when_the_grown_replay_cannot_be_read_again() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(&named, ARENA_FILE, Some(b"grown since it was read"));
+        let battle = battle_in(Some(&named));
+        let (reader, remembered) = remembering(&battle);
+
+        let (found, pauses) = looked_up(&reader, root.path(), &battle).await;
+
+        assert!(is_remembered(&found, &remembered));
+        assert!(pauses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_finished_battle_whose_replay_is_not_written_yet_says_the_game_is_still_finishing() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        fs::create_dir(&named).unwrap();
+
+        let (found, pauses) = looked_up(&reader(), root.path(), &battle_in(Some(&named))).await;
+
+        assert_eq!(found.err(), Some(REPLAY_STILL_FINISHING));
+        assert!(pauses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_finished_battle_reads_its_replay_from_the_named_folder_once_the_temp_files_are_gone()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        fs::create_dir(&named).unwrap();
+        fs::write(named.join(FINISHED_NAME), b"not a replay").unwrap();
+
+        let (found, pauses) = looked_up(&reader(), root.path(), &battle_in(Some(&named))).await;
+
+        assert_eq!(found.err(), Some(REPLAY_UNREADABLE));
+        assert!(pauses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_live_battle_whose_replay_has_not_appeared_is_tried_every_three_seconds_for_ninety_seconds()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(&named, ARENA_FILE, None);
+
+        let (found, pauses) = looked_up(&reader(), root.path(), &battle_in(Some(&named))).await;
+
+        assert_eq!(found.err(), Some(REPLAY_MISSING));
+        assert_eq!(pauses, vec![Duration::from_secs(3); 30]);
+    }
+
+    #[tokio::test]
+    async fn lookups_for_one_battle_at_the_same_time_share_one_round_of_retries() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(&named, ARENA_FILE, None);
+        let battle = battle_in(Some(&named));
+        let reader = reader();
+
+        let ((first, first_pauses), (second, second_pauses)) = futures::join!(
+            looked_up(&reader, root.path(), &battle),
+            looked_up(&reader, root.path(), &battle)
+        );
+
+        assert_eq!(first.err(), Some(REPLAY_MISSING));
+        assert_eq!(second.err(), Some(REPLAY_MISSING));
+        assert_eq!(first_pauses.len() + second_pauses.len(), 30);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_after_the_shared_one_finished_starts_afresh() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(&named, ARENA_FILE, None);
+        let battle = battle_in(Some(&named));
+        let reader = reader();
+
+        let (_, first_pauses) = looked_up(&reader, root.path(), &battle).await;
+        let (_, second_pauses) = looked_up(&reader, root.path(), &battle).await;
+
+        assert_eq!(first_pauses.len(), 30);
+        assert_eq!(second_pauses.len(), 30);
+    }
+
+    #[tokio::test]
+    async fn an_arena_file_that_cannot_be_read_yet_is_waited_for_rather_than_taken_as_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(&named, "{\"vehicles\": [", None);
+        let arena_file = named.join(info::FILE_NAME);
+
+        let (found, pauses) =
+            looked_up_while(&reader(), root.path(), &battle_in(Some(&named)), || {
+                fs::remove_file(&arena_file).unwrap_or_default();
+            })
+            .await;
+
+        assert_eq!(found.err(), Some(REPLAY_STILL_FINISHING));
+        assert_eq!(pauses, vec![Duration::from_secs(3)]);
+    }
+
+    #[tokio::test]
+    async fn waiting_ends_as_soon_as_the_battle_files_are_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join(VERSION_FOLDER);
+        holding(&named, ARENA_FILE, None);
+        let arena_file = named.join(info::FILE_NAME);
+
+        let (found, pauses) =
+            looked_up_while(&reader(), root.path(), &battle_in(Some(&named)), || {
+                fs::remove_file(&arena_file).unwrap_or_default();
+            })
+            .await;
+
+        assert_eq!(found.err(), Some(REPLAY_STILL_FINISHING));
+        assert_eq!(pauses, vec![Duration::from_secs(3)]);
+    }
+
+    #[tokio::test]
+    async fn a_battle_no_folder_holds_is_missing_at_once_when_the_watcher_named_none() {
+        let root = tempfile::tempdir().unwrap();
+        holding(root.path(), &earlier_arena_file(), Some(b"another battle"));
+
+        let (found, pauses) = looked_up(&reader(), root.path(), &battle_in(None)).await;
+
+        assert_eq!(found.err(), Some(REPLAY_MISSING));
+        assert!(pauses.is_empty());
     }
 }

@@ -19,15 +19,19 @@ export function cooldownSeconds(
 export interface RefreshAvailability {
   hasBattle: boolean;
   busy: boolean;
+  loading: boolean;
   cooldown: number;
 }
 
-export function refreshLabel({ hasBattle, busy, cooldown }: RefreshAvailability): string {
+export function refreshLabel({ hasBattle, busy, loading, cooldown }: RefreshAvailability): string {
   if (!hasBattle) {
     return "Refresh statistics, available once a battle loads";
   }
   if (busy) {
     return "Refreshing statistics";
+  }
+  if (loading) {
+    return "Refresh statistics, available once loading finishes";
   }
   if (cooldown > 0) {
     return `Refresh statistics, available again in ${cooldown} ${cooldown === 1 ? "second" : "seconds"}`;
@@ -36,7 +40,7 @@ export function refreshLabel({ hasBattle, busy, cooldown }: RefreshAvailability)
 }
 
 export function canRefresh(availability: RefreshAvailability): boolean {
-  return availability.hasBattle && !availability.busy && availability.cooldown === 0;
+  return availability.hasBattle && !availability.busy && !availability.loading && availability.cooldown === 0;
 }
 
 export function refreshToast(notice: Notice | null, teams: readonly Team[], retry: () => void): ToastRequest {

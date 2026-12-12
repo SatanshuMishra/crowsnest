@@ -152,6 +152,8 @@ pub struct ArenaInfo {
     pub player_vehicle: String,
     pub client_version: String,
     pub vehicles: Vec<ArenaVehicle>,
+    #[serde(skip)]
+    pub folder: Option<PathBuf>,
 }
 
 impl ArenaInfo {
@@ -593,6 +595,36 @@ mod tests {
         ] {
             assert!(!player.is_bot(), "{}", player.name);
         }
+    }
+
+    #[test]
+    fn the_folder_an_arena_was_read_from_never_reaches_the_wire() {
+        let arena = ArenaInfo {
+            started_at: "2026-10-29T19:21:49".into(),
+            map_id: Some(38),
+            map_name: "spaces/38_Canada".into(),
+            map_display_name: "38_Canada".into(),
+            match_group: "pvp".into(),
+            game_type: "RandomBattle".into(),
+            scenario: "Domination".into(),
+            players_per_team: 12,
+            player_name: "Rook".into(),
+            player_vehicle: "PRSB108-Vladivostok".into(),
+            client_version: "15,10,0,13533378".into(),
+            vehicles: vec![vehicle(10_080, "Rook")],
+            folder: Some(PathBuf::from("replays").join("15.11.0.0")),
+        };
+        let wire = serde_json::to_value(&arena).unwrap();
+        assert!(wire.get("folder").is_none());
+        assert_eq!(wire["playerVehicle"], "PRSB108-Vladivostok");
+        let returned: ArenaInfo = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            returned,
+            ArenaInfo {
+                folder: None,
+                ..arena
+            }
+        );
     }
 
     #[test]

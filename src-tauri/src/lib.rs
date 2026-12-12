@@ -39,6 +39,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            log::info!("Crowsnest {} started", app.package_info().version);
             let config_dir = app.path().app_config_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             let settings_file = SettingsFile::in_dir(&config_dir);

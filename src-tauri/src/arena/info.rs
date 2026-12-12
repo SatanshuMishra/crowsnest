@@ -1,3 +1,6 @@
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -8,6 +11,7 @@ use crate::model::{ArenaInfo, ArenaVehicle, Relation};
 pub const FILE_NAME: &str = "tempArenaInfo.json";
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+const READ_LIMIT: u64 = 1 << 20;
 
 static GAME_DATE_TIME: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"^([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4}) ([0-9]{1,2}):([0-9]{2}):([0-9]{2})$").ok()
@@ -19,6 +23,42 @@ pub enum ArenaError {
     Json(#[from] serde_json::Error),
     #[error("tempArenaInfo.json has no vehicles")]
     Empty,
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub enum ArenaFile {
+    Written { meta: Vec<u8>, arena: ArenaInfo },
+    Missing,
+    Unsettled(String),
+}
+
+pub fn read_file(path: &Path) -> ArenaFile {
+    match read_bounded(path) {
+        Ok(meta) if meta.len() as u64 > READ_LIMIT => {
+            ArenaFile::Unsettled(format!("{FILE_NAME} is larger than {READ_LIMIT} bytes"))
+        }
+        Ok(meta) => match parse(&meta) {
+            Ok(arena) => ArenaFile::Written {
+                arena: ArenaInfo {
+                    folder: path.parent().map(Path::to_path_buf),
+                    ..arena
+                },
+                meta,
+            },
+            Err(error) => ArenaFile::Unsettled(error.to_string()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => ArenaFile::Missing,
+        Err(error) => ArenaFile::Unsettled(error.to_string()),
+    }
+}
+
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(READ_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<ArenaInfo, ArenaError> {
@@ -125,6 +165,7 @@ impl From<GameArena> for ArenaInfo {
                 arena.client_version_from_xml,
             ),
             vehicles: arena.vehicles.into_iter().map(ArenaVehicle::from).collect(),
+            folder: None,
         }
     }
 }
@@ -154,6 +195,8 @@ fn iso_local_date_time(game_date_time: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     const FIXTURE: &[u8] = include_bytes!("fixtures/tempArenaInfo.json");
@@ -280,6 +323,7 @@ mod tests {
                     relation: Relation::Me,
                     ship_id: 0,
                 }],
+                folder: None,
             }
         );
     }
@@ -295,6 +339,47 @@ mod tests {
             .collect();
 
         assert_eq!(relations, vec![Relation::Enemy, Relation::Enemy]);
+    }
+
+    #[test]
+    fn an_arena_file_read_from_disk_remembers_its_folder_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        fs::write(&path, FIXTURE).unwrap();
+
+        let ArenaFile::Written { meta, arena } = read_file(&path) else {
+            panic!("the fixture is read");
+        };
+        assert_eq!(meta, FIXTURE);
+        assert_eq!(
+            arena,
+            ArenaInfo {
+                folder: Some(dir.path().to_path_buf()),
+                ..fixture()
+            }
+        );
+    }
+
+    #[test]
+    fn an_arena_file_still_being_written_is_unsettled_and_an_absent_one_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+
+        assert!(matches!(read_file(&path), ArenaFile::Missing));
+        fs::write(&path, &FIXTURE[..FIXTURE.len() / 2]).unwrap();
+        assert!(matches!(read_file(&path), ArenaFile::Unsettled(_)));
+    }
+
+    #[test]
+    fn an_arena_file_larger_than_any_real_one_is_never_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        fs::write(&path, vec![b' '; READ_LIMIT as usize + 1]).unwrap();
+
+        let ArenaFile::Unsettled(reason) = read_file(&path) else {
+            panic!("an oversized arena file is unsettled");
+        };
+        assert!(reason.contains("larger than"), "{reason}");
     }
 
     #[test]

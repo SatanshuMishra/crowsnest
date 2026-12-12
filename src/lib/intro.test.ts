@@ -46,6 +46,7 @@ const EVERY_RELEASE = [
   "Ruler from the menu",
   "New ship defaults",
   "Lighter while waiting",
+  "New icon",
   "step 1",
   "step 2",
   "step 3",
@@ -134,7 +135,7 @@ describe("onboardingPages", () => {
   });
 
   it("shows someone who saw release 9 the still status dot page alone", () => {
-    expect(titles(onboardingPages("release", 9))).toEqual(["Lighter while waiting"]);
+    expect(titles(onboardingPages("release", 9, RELEASES.slice(0, 10)))).toEqual(["Lighter while waiting"]);
   });
 
   it("gives the status dot page a glyph hero on a wash unlike the page before it", () => {
@@ -142,6 +143,18 @@ describe("onboardingPages", () => {
     const before = RELEASES.find((entry) => entry.version === 9)?.features.at(-1);
     expect(release?.appearanceSteps).toBe(false);
     expect(release?.features[0]?.hero.kind).toBe("glyphs");
+    expect(release?.features[0]?.wash).not.toBe(before?.wash);
+  });
+
+  it("shows someone who saw release 10 the new icon page alone", () => {
+    expect(titles(onboardingPages("release", 10))).toEqual(["New icon"]);
+  });
+
+  it("gives the new icon page a glyph hero, never the app icon, on a wash unlike the page before it", () => {
+    const release = RELEASES.find((entry) => entry.version === 11);
+    const before = RELEASES.find((entry) => entry.version === 10)?.features.at(-1);
+    expect(release?.appearanceSteps).toBe(false);
+    expect(release?.features[0]?.hero).toEqual({ kind: "glyphs", icons: ["anchor"] });
     expect(release?.features[0]?.wash).not.toBe(before?.wash);
   });
 
@@ -174,6 +187,7 @@ describe("onboardingPages", () => {
       "Ruler from the menu",
       "New ship defaults",
       "Lighter while waiting",
+      "New icon",
       "Division marks",
       "step 1",
       "step 2",

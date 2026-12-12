@@ -208,6 +208,18 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 11,
+    appearanceSteps: false,
+    features: [
+      {
+        title: "New icon",
+        body: "Find Crowsnest in the taskbar and Start menu by its new icon, a galleon’s fighting top drawn like an old sea chart.",
+        hero: { kind: "glyphs", icons: ["anchor"] },
+        wash: "amber",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

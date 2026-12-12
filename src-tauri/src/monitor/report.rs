@@ -106,6 +106,7 @@ pub fn failure_kind(error: &WgError) -> &'static str {
         WgError::TimedOut => "timed out",
         WgError::Decode(_) => "unexpected answer",
         WgError::Incomplete(_) => "incomplete",
+        WgError::BadRequest(_) => "bad request",
     }
 }
 

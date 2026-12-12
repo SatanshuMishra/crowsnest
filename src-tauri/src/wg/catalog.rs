@@ -25,14 +25,13 @@ impl ShipCatalog {
         }
     }
 
-    fn stale_copy(ships: Vec<Ship>) -> ShipCatalog {
+    pub(crate) fn stale_copy(ships: Vec<Ship>) -> ShipCatalog {
         ShipCatalog {
             stale: true,
             ..ShipCatalog::from_ships(ships)
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn is_stale(&self) -> bool {
         self.stale
     }

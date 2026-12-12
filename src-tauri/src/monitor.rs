@@ -62,6 +62,15 @@ struct CatalogCache {
     ships: ShipCatalog,
 }
 
+impl CatalogCache {
+    fn after_load(catalog: ShipCatalog, game_version: &str) -> CatalogCache {
+        CatalogCache {
+            game_version: (!catalog.is_stale()).then(|| game_version.to_owned()),
+            ships: catalog,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum ExpectedCache {
     Empty,
@@ -1072,10 +1081,7 @@ impl Monitor {
         }
         match ShipCatalog::load(&self.0.cache_dir, client, game_version, required).await {
             Ok(catalog) => {
-                *cached = CatalogCache {
-                    game_version: Some(game_version.to_owned()),
-                    ships: catalog.clone(),
-                };
+                *cached = CatalogCache::after_load(catalog.clone(), game_version);
                 catalog
             }
             Err(error) => {
@@ -1728,6 +1734,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_fresh_catalog_is_remembered_for_its_game_version() {
+        let cache = CatalogCache::after_load(
+            ShipCatalog::from_ships(vec![ship(1, 10, ShipClass::Destroyer)]),
+            "15.11",
+        );
+        assert_eq!(cache.game_version.as_deref(), Some("15.11"));
+        assert_eq!(cache.ships.len(), 1);
+    }
+
+    #[test]
+    fn a_stale_catalog_is_kept_but_not_counted_as_the_new_version() {
+        let cache = CatalogCache::after_load(
+            ShipCatalog::stale_copy(vec![ship(1, 10, ShipClass::Destroyer)]),
+            "15.11",
+        );
+        assert_eq!(cache.game_version, None);
+        assert_eq!(cache.ships.len(), 1);
+    }
+
     fn arena(vehicles: Vec<ArenaVehicle>) -> ArenaInfo {
         ArenaInfo {
             started_at: "2026-11-23T19:00:00".into(),
@@ -1742,6 +1768,7 @@ mod tests {
             player_vehicle: "PASB001".into(),
             client_version: "15,10,0,13533378".into(),
             vehicles,
+            folder: None,
         }
     }
 

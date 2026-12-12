@@ -218,6 +218,12 @@ export const RELEASES: readonly Release[] = [
         hero: { kind: "glyphs", icons: ["anchor"] },
         wash: "amber",
       },
+      {
+        title: "Steadier statistics",
+        body: "When Wargaming stumbles, missing rows in the battle table fill in on their own, and This battle still shows captain builds after you are sunk.",
+        hero: { kind: "glyphs", icons: ["refresh"] },
+        wash: "teal",
+      },
     ],
   },
 ];

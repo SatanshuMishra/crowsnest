@@ -47,6 +47,7 @@ const EVERY_RELEASE = [
   "New ship defaults",
   "Lighter while waiting",
   "New icon",
+  "Steadier statistics",
   "step 1",
   "step 2",
   "step 3",
@@ -146,8 +147,8 @@ describe("onboardingPages", () => {
     expect(release?.features[0]?.wash).not.toBe(before?.wash);
   });
 
-  it("shows someone who saw release 10 the new icon page alone", () => {
-    expect(titles(onboardingPages("release", 10))).toEqual(["New icon"]);
+  it("shows someone who saw release 10 the new icon and steadier statistics pages", () => {
+    expect(titles(onboardingPages("release", 10))).toEqual(["New icon", "Steadier statistics"]);
   });
 
   it("gives the new icon page a glyph hero, never the app icon, on a wash unlike the page before it", () => {
@@ -156,6 +157,13 @@ describe("onboardingPages", () => {
     expect(release?.appearanceSteps).toBe(false);
     expect(release?.features[0]?.hero).toEqual({ kind: "glyphs", icons: ["anchor"] });
     expect(release?.features[0]?.wash).not.toBe(before?.wash);
+  });
+
+  it("gives the steadier statistics page a refresh glyph on a wash unlike the new icon page", () => {
+    const features = RELEASES.find((entry) => entry.version === 11)?.features ?? [];
+    expect(features.map((feature) => feature.title)).toEqual(["New icon", "Steadier statistics"]);
+    expect(features[1]?.hero).toEqual({ kind: "glyphs", icons: ["refresh"] });
+    expect(features[1]?.wash).not.toBe(features[0]?.wash);
   });
 
   it("gives a tour from Settings the appearance steps alone", () => {
@@ -188,6 +196,7 @@ describe("onboardingPages", () => {
       "New ship defaults",
       "Lighter while waiting",
       "New icon",
+      "Steadier statistics",
       "Division marks",
       "step 1",
       "step 2",

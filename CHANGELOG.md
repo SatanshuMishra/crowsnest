@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.7.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.6.0...v1.7.0) (2026-12-12)
+
+
+### Features
+
+* **app:** fill missing battle rows on their own and add the new icon ([881822d](https://github.com/SatanshuMishra/crowsnest/commit/881822d39cc0e34fc79968dae4c4bf8f37e7ef2b))
+* **app:** replace the radar icon with a galleon fighting top ([bdc681c](https://github.com/SatanshuMishra/crowsnest/commit/bdc681c11697ad27eb49182da27d31c5d3b7d3a6))
+* **app:** say Refresh waits for the battle's first statistics ([c1b61bb](https://github.com/SatanshuMishra/crowsnest/commit/c1b61bbf39af96273edc6a81c32bd0e98a77b1a4))
+* **intro:** announce steadier statistics on the What's new card ([962a397](https://github.com/SatanshuMishra/crowsnest/commit/962a3979d46d6df2e6c67ba10fb8d6ee4aadca50))
+* **intro:** announce the new icon on the What's new card ([9444780](https://github.com/SatanshuMishra/crowsnest/commit/944478016c008dc0ed435758525ff628a8ffa0a4))
+* **monitor:** fill the battle table on its own when Wargaming falters ([1c239dc](https://github.com/SatanshuMishra/crowsnest/commit/1c239dcf25d0795b4bcfc3e27abd76f667bd1694))
+* **wg:** report missing ship statistics for a visible account as incomplete ([2a31884](https://github.com/SatanshuMishra/crowsnest/commit/2a3188411ad70bc59da7a6e5f88216c534840c01))
+
+
+### Bug Fixes
+
+* **captain:** find the battle's replay after the game deletes its temp files ([f76e688](https://github.com/SatanshuMishra/crowsnest/commit/f76e6882e2a914877b471c5fe193a4295fd159d0))
+* **captain:** share one replay lookup per battle and harden reading game files ([9f80202](https://github.com/SatanshuMishra/crowsnest/commit/9f80202c4dfd5400820b5d3ea7b46fed7e090694))
+* **log:** stamp log lines in local time and record each launch ([08bb25f](https://github.com/SatanshuMishra/crowsnest/commit/08bb25f70bdd3b23831d1b6eb292ee8c64704581))
+* **monitor:** close review gaps in healing, refresh and the battle summary ([4f967c7](https://github.com/SatanshuMishra/crowsnest/commit/4f967c79c156c2ad962581cf6aec10355b5c47fc))
+* **monitor:** keep a stale ship catalog from counting as the new game version ([2ffc6ce](https://github.com/SatanshuMishra/crowsnest/commit/2ffc6cea74eabf7abf202f5f393f1c32b56fec7f))
+* **wg:** make one five-second attempt per request and let callers retry ([bd52dcb](https://github.com/SatanshuMishra/crowsnest/commit/bd52dcb1ce7628efb9c5a086eacf430b9da6e786))
+* **wg:** treat redirects and other non-server statuses as permanent ([e83e4f9](https://github.com/SatanshuMishra/crowsnest/commit/e83e4f9a263503e65a721a424fc5028e4f44acb7))
+
 ## [1.6.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.5.0...v1.6.0) (2026-12-06)
 
 

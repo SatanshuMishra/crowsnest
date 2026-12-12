@@ -239,7 +239,7 @@ fn transport_failure(error: reqwest::Error) -> WgError {
         WgError::TimedOut
     } else if error.is_connect() {
         WgError::Unavailable("the connection could not be established".to_owned())
-    } else if error.is_builder() {
+    } else if error.is_builder() || error.is_redirect() {
         WgError::BadRequest(error.without_url().to_string())
     } else {
         WgError::Network(error.without_url().to_string())
@@ -252,9 +252,8 @@ const TOO_MANY_REQUESTS: u16 = 429;
 fn status_failure(status: u16) -> WgError {
     let description = format!("Wargaming answered with HTTP status {status}");
     match status {
-        REQUEST_TIMEOUT | TOO_MANY_REQUESTS => WgError::Unavailable(description),
-        400..=499 => WgError::BadRequest(description),
-        _ => WgError::Unavailable(description),
+        REQUEST_TIMEOUT | TOO_MANY_REQUESTS | 500..=599 => WgError::Unavailable(description),
+        _ => WgError::BadRequest(description),
     }
 }
 
@@ -1412,7 +1411,7 @@ mod tests {
             assert!(matches!(error, WgError::Unavailable(_)), "{status}");
             assert!(is_transient(&error), "{status}");
         }
-        for status in [400, 401, 403, 404, 410] {
+        for status in [100, 300, 301, 302, 304, 400, 401, 403, 404, 410] {
             let error = status_failure(status);
             assert!(matches!(error, WgError::BadRequest(_)), "{status}");
             assert!(!is_transient(&error), "{status}");
@@ -1792,6 +1791,25 @@ mod tests {
                 "{status_line}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_without_a_destination_is_a_bad_request() {
+        let outcome = exchange_once(status_answer("302 Found"), PATIENT).await;
+        assert!(matches!(outcome, Err(WgError::BadRequest(_))));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_that_never_settles_is_a_bad_request() {
+        let hop = || {
+            Reply::Answer(
+                "HTTP/1.1 302 Found\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            )
+        };
+        let server = Loopback::serving((0..=10).map(|_| hop()).collect());
+        let outcome = exchange(loopback_http().get(server.url()).timeout(PATIENT)).await;
+        assert!(matches!(outcome, Err(WgError::BadRequest(_))));
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
-use std::fs;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -11,6 +11,7 @@ use crate::model::{ArenaInfo, ArenaVehicle, Relation};
 pub const FILE_NAME: &str = "tempArenaInfo.json";
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+const READ_LIMIT: u64 = 1 << 20;
 
 static GAME_DATE_TIME: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"^([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4}) ([0-9]{1,2}):([0-9]{2}):([0-9]{2})$").ok()
@@ -33,7 +34,10 @@ pub enum ArenaFile {
 }
 
 pub fn read_file(path: &Path) -> ArenaFile {
-    match fs::read(path) {
+    match read_bounded(path) {
+        Ok(meta) if meta.len() as u64 > READ_LIMIT => {
+            ArenaFile::Unsettled(format!("{FILE_NAME} is larger than {READ_LIMIT} bytes"))
+        }
         Ok(meta) => match parse(&meta) {
             Ok(arena) => ArenaFile::Written {
                 arena: ArenaInfo {
@@ -47,6 +51,14 @@ pub fn read_file(path: &Path) -> ArenaFile {
         Err(error) if error.kind() == io::ErrorKind::NotFound => ArenaFile::Missing,
         Err(error) => ArenaFile::Unsettled(error.to_string()),
     }
+}
+
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(READ_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<ArenaInfo, ArenaError> {
@@ -183,6 +195,8 @@ fn iso_local_date_time(game_date_time: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     const FIXTURE: &[u8] = include_bytes!("fixtures/tempArenaInfo.json");
@@ -354,6 +368,18 @@ mod tests {
         assert!(matches!(read_file(&path), ArenaFile::Missing));
         fs::write(&path, &FIXTURE[..FIXTURE.len() / 2]).unwrap();
         assert!(matches!(read_file(&path), ArenaFile::Unsettled(_)));
+    }
+
+    #[test]
+    fn an_arena_file_larger_than_any_real_one_is_never_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        fs::write(&path, vec![b' '; READ_LIMIT as usize + 1]).unwrap();
+
+        let ArenaFile::Unsettled(reason) = read_file(&path) else {
+            panic!("an oversized arena file is unsettled");
+        };
+        assert!(reason.contains("larger than"), "{reason}");
     }
 
     #[test]

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.2](https://github.com/SatanshuMishra/crowsnest/compare/v1.7.1...v1.7.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **wg:** wait fifteen seconds for each wargaming answer ([938c382](https://github.com/SatanshuMishra/crowsnest/commit/938c38221c5ba6391b21114cd860ec52898222aa))
+* **wg:** wait fifteen seconds for each Wargaming answer ([ccc41fe](https://github.com/SatanshuMishra/crowsnest/commit/ccc41fe1a33417a480f600bcc6af5216f95d59d9))
+
 ## [1.7.1](https://github.com/SatanshuMishra/crowsnest/compare/v1.7.0...v1.7.1) (2026-12-12)
 
 

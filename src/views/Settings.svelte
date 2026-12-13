@@ -5,7 +5,7 @@
 </script>
 
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import About from "../components/settings/About.svelte";
   import AppearancePanel from "../components/settings/AppearancePanel.svelte";
   import GamePanel from "../components/settings/GamePanel.svelte";
@@ -16,7 +16,14 @@
   import IconButton from "../components/ui/IconButton.svelte";
   import { focusViewHeading } from "../lib/focus";
   import { preview } from "../lib/preview.svelte";
-  import { SECTIONS, resultsTitle, searchSettings, sectionTitle, type SettingEntry } from "../lib/settingsIndex";
+  import {
+    SECTIONS,
+    resultsTitle,
+    searchSettings,
+    sectionTitle,
+    settingEntry,
+    type SettingEntry,
+  } from "../lib/settingsIndex";
   import { app } from "../lib/state.svelte";
 
   const paneId = $props.id();
@@ -47,9 +54,28 @@
     found = entry.key;
     await tick();
     const target = pane?.querySelector<HTMLElement>(`[data-setting="${entry.key}"]`);
-    target?.scrollIntoView({ block: "center" });
-    target?.querySelector<HTMLElement>("button:not([tabindex='-1']), input, a[href], summary")?.focus();
+    if (!pane || !target) {
+      return;
+    }
+    const tallerThanPane = target.offsetHeight > pane.clientHeight;
+    target.scrollIntoView({ block: tallerThanPane ? "start" : "center" });
+    const control = target.querySelector<HTMLElement>("button:not([tabindex='-1']), input, a[href], summary");
+    (control ?? target.querySelector<HTMLElement>("h3[tabindex='-1']"))?.focus();
   }
+
+  $effect(() => {
+    const key = app.pendingSetting;
+    if (key === null) {
+      return;
+    }
+    untrack(() => {
+      app.pendingSetting = null;
+      const entry = settingEntry(key);
+      if (entry) {
+        void reveal(entry);
+      }
+    });
+  });
 
   function onSearchKey(event: KeyboardEvent) {
     if (event.key === "Escape" && query !== "") {
@@ -148,9 +174,7 @@
               {:else if section === "updates"}
                 <UpdatesPanel {settings} {found} />
               {:else}
-                <div data-setting="logs" data-found={found === "logs" || undefined}>
-                  <About />
-                </div>
+                <About {found} />
               {/if}
             </div>
           </section>

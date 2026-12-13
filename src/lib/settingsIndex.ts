@@ -137,7 +137,18 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
     description: "Attach the latest log when you report a problem.",
     terms: "log logs problem bug report support",
   },
+  {
+    key: "releaseNotes",
+    label: "Release notes",
+    section: "about",
+    description: "What each Crowsnest update changed.",
+    terms: "release notes changes changelog what’s new whats new version history",
+  },
 ];
+
+export function settingEntry(key: string): SettingEntry | undefined {
+  return SETTING_ENTRIES.find((entry) => entry.key === key);
+}
 
 export function searchSettings(query: string): SettingEntry[] {
   const needle = query.trim().toLowerCase();

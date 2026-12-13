@@ -1,7 +1,8 @@
 <script lang="ts" module>
   import type { Wash } from "../lib/intro";
 
-  const WHATS_NEW = "What\u2019s new";
+  type Closing = "finished" | "closed" | "notes";
+
   const CAPTION = "Each choice applies straight away.";
   const STEP_WASHES: readonly Wash[] = ["teal", "violet", "green"];
 
@@ -28,7 +29,15 @@
     type AppearanceOption,
     type AppearanceValues,
   } from "../lib/appearance";
-  import { APPEARANCE_STEPS, onboardingPages, type Page, type SetupAudience, type SetupOutcome } from "../lib/intro";
+  import {
+    APPEARANCE_STEPS,
+    notesLinkOn,
+    onboardingPages,
+    pageKicker,
+    type Page,
+    type SetupAudience,
+    type SetupOutcome,
+  } from "../lib/intro";
   import { focusOnLeave, modalKeys } from "../lib/modal";
   import { app } from "../lib/state.svelte";
   import type { Palette, Settings } from "../lib/types";
@@ -56,16 +65,25 @@
   let direction = $state<"forward" | "back">("forward");
   let announcement = $state("");
   let caption = $state<string | null>(null);
-  let closing = $state<"finished" | "closed" | null>(null);
+  let closing = $state<Closing | null>(null);
   let card = $state<HTMLDivElement>();
   let heading = $state<HTMLHeadingElement>();
   let primary = $state<HTMLButtonElement>();
 
   const page = $derived<Page | undefined>(pages[index]);
-  const hero = $derived(page?.kind === "feature" ? page.feature.hero : null);
+  const feature = $derived(page && page.kind !== "appearance" ? page.feature : null);
+  const hero = $derived(feature?.hero ?? null);
   const wash = $derived<Wash>(
-    page?.kind === "feature" ? page.feature.wash : (STEP_WASHES[(page?.number ?? 1) - 1] ?? "teal"),
+    page?.kind === "appearance" ? (STEP_WASHES[page.number - 1] ?? "teal") : (feature?.wash ?? "teal"),
   );
+  const points = $derived(feature?.points ?? []);
+  const describedBy = $derived.by(() => {
+    if (feature === null) {
+      return `${id}-kicker`;
+    }
+    return points.length > 0 ? `${id}-body ${id}-points` : `${id}-body`;
+  });
+  const notesLink = $derived(notesLinkOn(pages, index));
   const mark = $derived(page?.kind === "appearance" && page.step.keys.includes("highlight"));
   const isFirst = $derived(index === 0);
   const isLast = $derived(index === pages.length - 1);
@@ -80,12 +98,8 @@
     });
   });
 
-  function kickerFor(current: Page): string {
-    return current.kind === "feature" ? WHATS_NEW : `Appearance, step ${current.number} of ${APPEARANCE_STEPS.length}`;
-  }
-
   function titleFor(current: Page): string {
-    return current.kind === "feature" ? current.feature.title : current.step.title;
+    return current.kind === "appearance" ? current.step.title : current.feature.title;
   }
 
   function goTo(next: number) {
@@ -109,7 +123,7 @@
     void app.update({ [key]: value } as Partial<Settings>);
   }
 
-  function close(result: "finished" | "closed") {
+  function close(result: Closing) {
     if (closing === null) {
       closing = result;
       onclosing?.();
@@ -118,7 +132,7 @@
 
   function onanimationend(event: AnimationEvent) {
     if (closing && event.animationName.endsWith("card-out")) {
-      onclose({ changed });
+      onclose({ changed, openNotes: closing === "notes" });
     }
   }
 </script>
@@ -133,7 +147,7 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="{id}-title"
-    aria-describedby={page?.kind === "feature" ? `${id}-body` : `${id}-kicker`}
+    aria-describedby={describedBy}
     tabindex="-1"
     {@attach modalKeys(() => close("closed"), () => heading)}
     {onanimationend}
@@ -151,7 +165,7 @@
             style:--wash="var(--wash-{wash})"
             style:--wash-2="var(--wash-{WASH_PARTNER[wash]})"
           >
-            <p class="kicker" id="{id}-kicker">{kickerFor(page)}</p>
+            <p class="kicker" id="{id}-kicker">{pageKicker(page)}</p>
             <h2 id="{id}-title" tabindex="-1" bind:this={heading}>{page.step.title}</h2>
           </header>
           <div class="split">
@@ -200,10 +214,20 @@
             {/if}
           </div>
           <div class="content">
-            <p class="kicker" id="{id}-kicker">{kickerFor(page)}</p>
+            <p class="kicker" id="{id}-kicker">{pageKicker(page)}</p>
             <h2 id="{id}-title" tabindex="-1" bind:this={heading}>{titleFor(page)}</h2>
-            {#if page.kind === "feature"}
-              <p class="body" id="{id}-body">{page.feature.body}</p>
+            <p class="body" id="{id}-body">{page.feature.body}</p>
+            {#if points.length > 0}
+              <ul class="points" id="{id}-points">
+                {#each points as point (point)}
+                  <li>{point}</li>
+                {/each}
+              </ul>
+            {/if}
+            {#if notesLink}
+              <div class="notes-link">
+                <Button variant="ghost" onclick={() => close("notes")}>See all release notes</Button>
+              </div>
             {/if}
           </div>
         </div>
@@ -417,8 +441,10 @@
   }
 
   .content {
-    flex: none;
+    flex: 0 1 auto;
+    min-height: 0;
     padding: var(--space-4) var(--space-6) var(--space-2);
+    overflow-y: auto;
   }
 
   p {
@@ -460,6 +486,27 @@
     color: var(--text-muted);
     font-size: var(--fs-md);
     line-height: 1.5;
+  }
+
+  .points {
+    display: grid;
+    gap: var(--space-1);
+    max-width: var(--measure);
+    margin: var(--space-2) 0 0;
+    padding-left: 1.25em;
+    color: var(--text-muted);
+    font-size: var(--fs-md);
+    line-height: 1.5;
+  }
+
+  .points li::marker {
+    color: var(--text-faint);
+  }
+
+  .notes-link {
+    display: flex;
+    margin-top: var(--space-3);
+    margin-left: calc(var(--space-3) * -1);
   }
 
   .head {
@@ -556,6 +603,10 @@
   }
 
   @media (max-height: 640px) {
+    .layer {
+      padding-block: var(--space-2);
+    }
+
     .card {
       --onboarding-hero: 8.5rem;
     }
@@ -564,8 +615,12 @@
       padding-block: var(--space-4) var(--space-3);
     }
 
+    .content {
+      padding-block: var(--space-3) var(--space-1);
+    }
+
     .foot {
-      padding-block: var(--space-3) var(--space-4);
+      padding-block: var(--space-3);
     }
   }
 

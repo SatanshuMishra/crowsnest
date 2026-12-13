@@ -4,6 +4,13 @@
   import { app } from "../../lib/state.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import ReleaseNotes from "./ReleaseNotes.svelte";
+
+  interface Props {
+    found: string | null;
+  }
+
+  let { found }: Props = $props();
 
   interface Link {
     href: string;
@@ -91,7 +98,7 @@
     {/if}
   </div>
 
-  <div class="logs">
+  <div class="logs" data-setting="logs" data-found={found === "logs" || undefined}>
     <Button busy={openingLogs} onclick={openLogs}>
       <Icon name="folder" />
       Open log folder
@@ -102,6 +109,10 @@
     {#if logError}
       <p class="error"><Icon name="error" /><span>{logError}</span></p>
     {/if}
+  </div>
+
+  <div data-setting="releaseNotes" data-found={found === "releaseNotes" || undefined}>
+    <ReleaseNotes />
   </div>
 
   <p class="legal">
@@ -139,6 +150,11 @@
   .legal {
     color: var(--text-muted);
     font-size: var(--fs-sm);
+  }
+
+  .legal {
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border);
   }
 
   .privacy {

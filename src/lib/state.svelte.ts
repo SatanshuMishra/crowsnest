@@ -81,6 +81,7 @@ class AppStore {
   view = $state<View>("monitor");
   systemDark = $state(true);
   setup = $state<SetupAudience | null>(null);
+  pendingSetting = $state<string | null>(null);
   readonly #settings = new SettingsStore(backend.saveSettings);
 
   get settings(): Settings | null {
@@ -112,6 +113,11 @@ class AppStore {
 
   update(change: Partial<Settings>): Promise<boolean> {
     return this.#settings.update(change);
+  }
+
+  revealSetting(key: string): void {
+    this.pendingSetting = key;
+    this.view = "settings";
   }
 }
 

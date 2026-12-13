@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resultsTitle, searchSettings, SECTIONS, SETTING_ENTRIES } from "./settingsIndex";
+import { resultsTitle, searchSettings, SECTIONS, SETTING_ENTRIES, settingEntry } from "./settingsIndex";
 
 describe("searchSettings", () => {
   it("finds nothing for a blank query", () => {
@@ -9,6 +9,7 @@ describe("searchSettings", () => {
   it("matches the words people use, not only the labels", () => {
     expect(searchSettings("colorblind").map((entry) => entry.key)).toEqual(["palette"]);
     expect(searchSettings("pin").map((entry) => entry.key)).toEqual(["alwaysOnTop"]);
+    expect(searchSettings("changelog").map((entry) => entry.key)).toEqual(["releaseNotes"]);
   });
 
   it("ignores case", () => {
@@ -18,6 +19,16 @@ describe("searchSettings", () => {
   it("files every setting under a section that exists", () => {
     const keys = new Set(SECTIONS.map((section) => section.key));
     expect(SETTING_ENTRIES.every((entry) => keys.has(entry.section))).toBe(true);
+  });
+});
+
+describe("settingEntry", () => {
+  it("finds a setting by its key", () => {
+    expect(settingEntry("releaseNotes")).toMatchObject({ label: "Release notes", section: "about" });
+  });
+
+  it("finds nothing for a key no setting has", () => {
+    expect(settingEntry("nothing")).toBeUndefined();
   });
 });
 

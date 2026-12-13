@@ -30,7 +30,8 @@
     | "turn"
     | "mirror"
     | "ruler"
-    | "gauge";
+    | "gauge"
+    | "notes";
 
   const paths: Record<IconName, string> = {
     settings:
@@ -66,6 +67,7 @@
     mirror: "M12 3.5v17M12 6.5 4 18h8Zm0 0 8 11.5h-8Z",
     ruler: "M3.5 15.5 15.5 3.5l5 5-12 12-5-5Zm3.5-3.5 2 2m1-5 2 2m1-5 2 2",
     gauge: "M4 16a8 8 0 0 1 16 0M12 16l-4.2-3.4",
+    notes: "M6.5 3.5h11a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1ZM9 8h6M9 12h6M9 16h3.5",
   };
 </script>
 

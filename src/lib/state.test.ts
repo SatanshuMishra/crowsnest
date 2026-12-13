@@ -31,6 +31,7 @@ const initial: Settings = {
   closeToTray: false,
   checkForUpdates: true,
   introSeen: 0,
+  welcomePending: false,
 };
 
 interface SaveRequest {
@@ -166,5 +167,11 @@ describe("app", () => {
     expect(backend.saveSettings).toHaveBeenCalledWith({ ...initial, theme: "dark" });
     expect(app.settings).toEqual(initial);
     expect(app.saveError).toBe("disk full");
+  });
+
+  it("opens Settings at the one setting a player asked to see", () => {
+    app.revealSetting("releaseNotes");
+    expect(app.view).toBe("settings");
+    expect(app.pendingSetting).toBe("releaseNotes");
   });
 });

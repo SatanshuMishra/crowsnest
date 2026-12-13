@@ -4,7 +4,7 @@
   import Toast from "./components/Toast.svelte";
   import TopBar, { type Screen } from "./components/TopBar.svelte";
   import {
-    INTRO_VERSION,
+    closingChange,
     introAudience,
     introCanOpen,
     introInterrupted,
@@ -72,7 +72,7 @@
     if (introOffered || !ready || !settings || !phase || app.setup !== null) {
       return;
     }
-    const audience = introAudience(settings.introSeen);
+    const audience = introAudience(settings);
     if (audience === null) {
       introOffered = true;
     } else if (introCanOpen(phase, screen === "monitor")) {
@@ -96,13 +96,17 @@
     if (audience === null) {
       return;
     }
-    if (audience !== "tour") {
+    const change = closingChange(audience);
+    if (change !== null) {
       introBefore = null;
-      void app.update({ introSeen: INTRO_VERSION });
+      void app.update(change);
     }
     const toast = setupToast(audience, outcome);
     if (toast) {
       toasts.show(toast);
+    }
+    if (outcome.openNotes) {
+      app.revealSetting("releaseNotes");
     }
   }
 </script>

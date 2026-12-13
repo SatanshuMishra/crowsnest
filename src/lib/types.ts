@@ -253,6 +253,7 @@ export interface Settings {
   closeToTray: boolean;
   checkForUpdates: boolean;
   introSeen: number | null;
+  welcomePending: boolean;
 }
 
 export interface AppInfo {

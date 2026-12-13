@@ -91,6 +91,7 @@ pub struct Settings {
     pub check_for_updates: bool,
     #[serde(default)]
     pub intro_seen: Option<u32>,
+    pub welcome_pending: bool,
 }
 
 impl Default for Settings {
@@ -114,11 +115,19 @@ impl Default for Settings {
             close_to_tray: false,
             check_for_updates: true,
             intro_seen: None,
+            welcome_pending: false,
         }
     }
 }
 
 impl Settings {
+    pub fn first_launch() -> Settings {
+        Settings {
+            welcome_pending: true,
+            ..Settings::default()
+        }
+    }
+
     pub fn effective_application_id(&self) -> Option<String> {
         self.own_application_id()
             .map(str::to_owned)
@@ -167,7 +176,9 @@ impl SettingsFile {
     pub fn load(&self) -> Result<Settings, SettingsError> {
         match fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(SettingsError::Parse),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Settings::first_launch())
+            }
             Err(error) => Err(SettingsError::Read(error)),
         }
     }
@@ -200,13 +211,6 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_missing_file_loads_the_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let loaded = SettingsFile::in_dir(dir.path()).load().unwrap();
-        assert_eq!(loaded, Settings::default());
-    }
 
     #[test]
     fn saved_settings_load_back_unchanged() {
@@ -242,7 +246,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loaded = SettingsFile::in_dir(dir.path()).load().unwrap();
         assert_eq!(loaded.intro_seen, None);
+        assert!(loaded.welcome_pending);
+        assert_eq!(loaded, Settings::first_launch());
+    }
+
+    #[test]
+    fn a_settings_file_written_before_the_welcome_loads_as_an_existing_player() {
+        for written in [&br#"{"introSeen":11}"#[..], br#"{"theme":"dark"}"#] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("settings.json"), written).unwrap();
+            let loaded = SettingsFile::in_dir(dir.path()).load().unwrap();
+            assert!(
+                !loaded.welcome_pending,
+                "{}",
+                String::from_utf8_lossy(written)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_loads_as_an_existing_player() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("settings.json"), b"not json").unwrap();
+        let loaded = SettingsFile::in_dir(dir.path()).load_or_default();
+        assert!(!loaded.welcome_pending);
         assert_eq!(loaded, Settings::default());
+    }
+
+    #[test]
+    fn the_welcome_flag_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SettingsFile::in_dir(dir.path());
+        let settings = Settings::first_launch();
+        file.save(&settings).unwrap();
+        let text = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(text.contains("\"welcomePending\": true"));
+        assert_eq!(file.load().unwrap(), settings);
     }
 
     #[test]

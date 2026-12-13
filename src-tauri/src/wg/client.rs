@@ -20,7 +20,7 @@ const SHIPS_PAGE_SIZE: usize = 100;
 const MAX_SHIPS_PAGES: u32 = 50;
 const MAX_STARTS_PER_WINDOW: usize = 8;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_LIMIT_HOLD: Duration = Duration::from_secs(2);
 const VERIFY_RETRY_DELAYS: [Duration; 1] = [Duration::from_secs(1)];
 const TOTALS_FIELDS: [&str; 6] = [
@@ -1854,7 +1854,7 @@ mod tests {
     }
 
     #[test]
-    fn every_attempt_carries_its_own_five_second_timeout() {
+    fn every_attempt_waits_fifteen_seconds_for_a_slow_answer() {
         let url = request_url(
             &api_origin(Region::Eu),
             APPLICATION_ID,
@@ -1865,7 +1865,7 @@ mod tests {
             .single_attempt(url)
             .build()
             .expect("request");
-        assert_eq!(attempt.timeout(), Some(&Duration::from_secs(5)));
+        assert_eq!(attempt.timeout(), Some(&Duration::from_secs(15)));
     }
 
     #[tokio::test]

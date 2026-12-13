@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.8.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.7.2...v1.8.0) (2026-12-13)
+
+
+### Features
+
+* **intro:** welcome new players and cap update cards at three ([a9f9738](https://github.com/SatanshuMishra/crowsnest/commit/a9f9738d9dcc4adfa101d3ee3f7e20faacb6e474))
+* **intro:** welcome new players and cap What's new at three cards ([89b5712](https://github.com/SatanshuMishra/crowsnest/commit/89b5712b3801eae4416b72a31625aedbb7fb065d))
+* **settings:** list every release's changes under About ([cd54de5](https://github.com/SatanshuMishra/crowsnest/commit/cd54de55ab23f77b66d3a76b6bac418e7559d3fb))
+* **settings:** mark a first launch so new players get a welcome ([758c15d](https://github.com/SatanshuMishra/crowsnest/commit/758c15d21230c8afd620e4cf74f56e87b9895747))
+
 ## [1.7.2](https://github.com/SatanshuMishra/crowsnest/compare/v1.7.1...v1.7.2) (2026-12-13)
 
 

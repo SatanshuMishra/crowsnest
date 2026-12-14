@@ -23,6 +23,7 @@ export const MAX_SHARED_PAGES = 64;
 export const MAX_PAGE_ELEMENTS = 600;
 export const MAX_PAGE_STROKES = 1500;
 export const MAX_MARK_POINTS = 4000;
+export const MAX_SHARED_PLANS = 24;
 
 const BASE64_CHUNK = 0x8000;
 
@@ -33,6 +34,7 @@ export const SHARE_MESSAGES = {
   damaged: "The code is incomplete or damaged. Copy it again from the sender.",
   noPlan: "The code does not hold a plan.",
   missingPlan: "That plan no longer exists.",
+  tooMany: `Paste at most ${MAX_SHARED_PLANS} codes at a time.`,
 } as const;
 
 export class ShareCodeError extends Error {
@@ -129,6 +131,27 @@ export async function readShareCode(code: string): Promise<SharePayload> {
   if (!payload) throw new ShareCodeError(SHARE_MESSAGES.noPlan);
   if (!payload.pages.every(withinPageLimits)) throw new ShareCodeError(SHARE_MESSAGES.tooLarge);
   return payload;
+}
+
+export async function shareCodes(library: Library, planIds: readonly string[], options: ShareOptions = {}): Promise<string> {
+  const codes = await Promise.all(planIds.map((planId) => shareCode(library, planId, options)));
+  return codes.join("\n");
+}
+
+const CODE_START = /CRN[0-9]+[.]/g;
+
+export async function readShareCodes(text: string): Promise<SharePayload[]> {
+  const compact = Array.from(text)
+    .filter((character) => character.trim() !== "")
+    .join("");
+  const starts = Array.from(compact.matchAll(CODE_START), (match) => match.index);
+  if (starts.length > MAX_SHARED_PLANS) throw new ShareCodeError(SHARE_MESSAGES.tooMany);
+  const leading = starts[0] ?? 0;
+  const codes =
+    starts.length > 1 && leading === 0
+      ? starts.map((start, index) => compact.slice(start, starts[index + 1]))
+      : [compact];
+  return Promise.all(codes.map(readShareCode));
 }
 
 const pointCount = (mark: PlanElement | InkStroke): number => ("points" in mark ? mark.points.length : 0);

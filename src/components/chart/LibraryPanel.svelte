@@ -13,12 +13,15 @@
   import { chrome, startRename, stopRename } from "../../lib/chart/chrome.svelte";
   import { overlays } from "../../lib/chart/overlays.svelte";
   import {
+    inListOrder,
     libraryView,
+    pickedRange,
     planDrop,
     planMeta,
     plansOnMap,
     pointRect,
     shiftedBefore,
+    toggledPick,
     topLevelView,
     type DropSpot,
     type Rect,
@@ -54,6 +57,8 @@
   let dragging = $state<string | null>(null);
   let drop = $state.raw<DropSpot | null>(null);
   let menu = $state.raw<RowMenu | null>(null);
+  let picked = $state.raw<readonly string[]>([]);
+  let anchor: string | null = null;
   let cancelled = false;
 
   const homeOf = (planId: string): PlanGroup | undefined =>
@@ -66,6 +71,48 @@
   const battle = $derived(chart.ui.battle);
   const battlePlans = $derived(battle ? plansOnMap(chart.library, battle.mapId) : []);
   const leaving = $derived(dragging !== null && homeOf(dragging) !== undefined);
+  const treeOrder = $derived([...groups.flatMap((view) => (view.open ? view.plans : [])), ...topLevel].map((plan) => plan.id));
+  const battleOrder = $derived(battlePlans.map((plan) => plan.id));
+  const orderOf = (place: RowPlace): readonly string[] => (place === "tree" ? treeOrder : battleOrder);
+  const pickCount = (count: number): string => `${count} ${count === 1 ? "plan" : "plans"}`;
+
+  function openSeed(place: RowPlace): string | null {
+    const current = chart.ui.planId;
+    return current && orderOf(place).includes(current) ? current : null;
+  }
+
+  function clickPlan(event: MouseEvent, plan: Plan, place: RowPlace) {
+    if (event.shiftKey) {
+      picked = pickedRange(orderOf(place), anchor ?? openSeed(place), plan.id);
+      return;
+    }
+    if (event.ctrlKey || event.metaKey) {
+      togglePick(plan, place);
+      return;
+    }
+    picked = [];
+    anchor = plan.id;
+    chart.openPlan(plan.id);
+  }
+
+  function togglePick(plan: Plan, place: RowPlace) {
+    picked = toggledPick(picked, plan.id, openSeed(place));
+    anchor = plan.id;
+  }
+
+  function planKeys(event: KeyboardEvent & { currentTarget: EventTarget & HTMLElement }, plan: Plan, place: RowPlace) {
+    if (event.key === " " && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      togglePick(plan, place);
+      return;
+    }
+    if (event.key === "Escape" && picked.length) {
+      event.preventDefault();
+      picked = [];
+      return;
+    }
+    menuFromKeys(event, planMenu(plan, place));
+  }
 
   function meta(plan: Plan): string {
     const map = catalog.mapById(plan.mapId);
@@ -145,7 +192,39 @@
     if (choice === "delete") deleteGroup(group.id);
   }
 
+  function pickedEntries(count: number): MenuEntry[] {
+    return [
+      { kind: "action", id: "export", label: `Export ${pickCount(count)}`, icon: "share" },
+      { kind: "separator" },
+      { kind: "action", id: "clear", label: "Clear the selection", icon: "close" },
+    ];
+  }
+
+  function pickPicked(choice: string, place: RowPlace) {
+    if (choice === "export") overlays.exportPlans(inListOrder(orderOf(place), picked));
+    picked = [];
+  }
+
+  const pickedMenu =
+    (plan: Plan, place: RowPlace): MenuOpener =>
+    (home, anchor) => ({
+      key: planKey(plan, place),
+      label: `Options for ${pickCount(picked.length)}`,
+      entries: pickedEntries(picked.length),
+      anchor,
+      home,
+      pick: (choice) => pickPicked(choice, place),
+    });
+
   const planMenu =
+    (plan: Plan, place: RowPlace): MenuOpener =>
+    (home, anchor) => {
+      if (picked.length > 1 && picked.includes(plan.id)) return pickedMenu(plan, place)(home, anchor);
+      picked = [];
+      return singleMenu(plan, place)(home, anchor);
+    };
+
+  const singleMenu =
     (plan: Plan, place: RowPlace): MenuOpener =>
     (home, anchor) => ({
       key: planKey(plan, place),
@@ -301,8 +380,10 @@
     {@const current = plan.id === chart.ui.planId}
     {@const key = planKey(plan, place)}
     {@const menuOpen = isOpen(key)}
+    {@const isPicked = picked.length > 1 && picked.includes(plan.id)}
     <li
       class="plan-row"
+      class:picked={isPicked}
       class:current
       class:menu-open={menuOpen}
       class:dragging={dragging === plan.id}
@@ -318,10 +399,11 @@
         class="plan-open"
         data-home={plan.id}
         aria-current={current ? "page" : undefined}
-        onclick={() => chart.openPlan(plan.id)}
-        onkeydown={(event) => menuFromKeys(event, planMenu(plan, place))}
+        title="Ctrl+click or Shift+click to pick several plans, then right-click to export them"
+        onclick={(event) => clickPlan(event, plan, place)}
+        onkeydown={(event) => planKeys(event, plan, place)}
       >
-        <span class="plan-name">{plan.name}</span>
+        <span class="plan-name">{plan.name}{#if isPicked}<span class="visually-hidden">, picked</span>{/if}</span>
         <span class="plan-meta">{meta(plan)}</span>
       </button>
       {@render rowMenu(key)}
@@ -600,6 +682,11 @@
   .plan-row.menu-open,
   .current {
     background: var(--surface-hover);
+  }
+
+  .plan-row.picked {
+    background: var(--surface-hover);
+    box-shadow: inset 2px 0 0 var(--text);
   }
 
   .editing {

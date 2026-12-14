@@ -6,11 +6,14 @@ import {
   MAX_MARK_POINTS,
   MAX_PAGE_ELEMENTS,
   MAX_PAYLOAD_BYTES,
+  MAX_SHARED_PLANS,
   readShareCode,
+  readShareCodes,
   SHARE_MESSAGES,
   SHARE_PREFIX,
   shareCode,
   ShareCodeError,
+  shareCodes,
   type SharePayload,
 } from "./share";
 import { ChartStore } from "./store.svelte";
@@ -132,6 +135,38 @@ describe("share codes", () => {
 
   it("refuses to share a plan that is gone", async () => {
     await expect(shareCode(library(), "plan-z")).rejects.toThrow(SHARE_MESSAGES.missingPlan);
+  });
+});
+
+function twoPlans(): Library {
+  const base = library();
+  const second = { ...base.plans["plan-a"]!, id: "plan-b", name: "South hold", pageIds: ["p2"] };
+  return { ...base, plans: { ...base.plans, "plan-b": second } };
+}
+
+describe("codes for several plans", () => {
+  it("puts one code per plan on its own line and reads them all back in order", async () => {
+    const text = await shareCodes(twoPlans(), ["plan-b", "plan-a"]);
+    expect(text.split("\n")).toHaveLength(2);
+    const read = await readShareCodes(text);
+    expect(read.map((entry) => entry.plan.name)).toEqual(["South hold", "North push"]);
+  });
+
+  it("splits codes that a chat ran together or wrapped across lines", async () => {
+    const [first, second] = (await shareCodes(twoPlans(), ["plan-a", "plan-b"])).split("\n");
+    const wrapped = `${first!.slice(0, 30)}\r\n${first!.slice(30)}${second}`;
+    expect((await readShareCodes(wrapped)).map((entry) => entry.plan.name)).toEqual(["North push", "South hold"]);
+  });
+
+  it("reads a single code the same way readShareCode does", async () => {
+    const read = await readShareCodes(await shareCode(library(), "plan-a"));
+    expect(read.map((entry) => entry.plan.name)).toEqual(["North push"]);
+  });
+
+  it("refuses text that is not codes, and more codes than one paste should hold", async () => {
+    await expect(readShareCodes("hello CRN1.abc")).rejects.toThrow(SHARE_MESSAGES.notCode);
+    const code = await shareCode(library(), "plan-a");
+    await expect(readShareCodes(code.repeat(MAX_SHARED_PLANS + 1))).rejects.toThrow(SHARE_MESSAGES.tooMany);
   });
 });
 

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   base64FromBytes,
+  ELLIPSIS,
   exportCaption,
+  fitText,
   FOOTER_HEIGHT,
   imageFileName,
   leftOutSelector,
@@ -84,5 +86,24 @@ describe("pictures of several plans", () => {
   it("names the ZIP after how many plans it holds", () => {
     expect(zipFileName(1)).toBe("Crowsnest - 1 plan.zip");
     expect(zipFileName(7)).toBe("Crowsnest - 7 plans.zip");
+  });
+});
+
+describe("fitText", () => {
+  const measure = (value: string): number => Array.from(value).length * 10;
+
+  it("leaves a footer line that fits as it is", () => {
+    expect(fitText("Cap rush", 80, measure)).toBe("Cap rush");
+  });
+
+  it("cuts a long plan name to the space beside the caption and ends it with an ellipsis", () => {
+    const name = fitText("Late push through the northern islands", 120, measure);
+    expect(name).toBe(`Late push t${ELLIPSIS}`);
+    expect(measure(name)).toBeLessThanOrEqual(120);
+  });
+
+  it("keeps a single letter when that is all that fits, and nothing when not even the ellipsis does", () => {
+    expect(fitText("Cap rush", 25, measure)).toBe(`C${ELLIPSIS}`);
+    expect(fitText("Cap rush", 5, measure)).toBe("");
   });
 });

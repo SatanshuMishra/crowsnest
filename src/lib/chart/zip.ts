@@ -19,8 +19,7 @@ const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) =>
 );
 
 export function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+  const crc = bytes.reduce((value, byte) => (CRC_TABLE[(value ^ byte) & 0xff] ?? 0) ^ (value >>> 8), 0xffffffff);
   return (crc ^ 0xffffffff) >>> 0;
 }
 
@@ -33,18 +32,60 @@ export function dosDate(when: Date): number {
 }
 
 export function uniqueNames(names: readonly string[]): string[] {
-  const taken = new Set<string>();
-  return names.map((name) => {
+  return names.reduce<string[]>((chosen, name) => {
+    const taken = new Set(chosen.map((value) => value.toLowerCase()));
     const dot = name.lastIndexOf(".");
     const stem = dot > 0 ? name.slice(0, dot) : name;
     const extension = dot > 0 ? name.slice(dot) : "";
-    const free = (copy: number): string => (copy === 1 ? name : `${stem} (${copy})${extension}`);
-    let copy = 1;
-    while (taken.has(free(copy).toLowerCase())) copy += 1;
-    const chosen = free(copy);
-    taken.add(chosen.toLowerCase());
-    return chosen;
-  });
+    const free = (copy: number): string => {
+      const candidate = copy === 1 ? name : `${stem} (${copy})${extension}`;
+      return taken.has(candidate.toLowerCase()) ? free(copy + 1) : candidate;
+    };
+    return [...chosen, free(1)];
+  }, []);
+}
+
+export interface ZipEntrySize {
+  name: string;
+  size: number;
+}
+
+const NAME_ENCODER = new TextEncoder();
+
+export function storedZipSize(entries: readonly ZipEntrySize[]): number {
+  return entries.reduce(
+    (sum, entry) => sum + LOCAL_HEADER_SIZE + CENTRAL_HEADER_SIZE + 2 * NAME_ENCODER.encode(entry.name).length + entry.size,
+    END_OF_DIRECTORY_SIZE,
+  );
+}
+
+class LittleEndianWriter {
+  readonly bytes: Uint8Array;
+  readonly #view: DataView;
+  #at = 0;
+
+  constructor(size: number) {
+    this.bytes = new Uint8Array(size);
+    this.#view = new DataView(this.bytes.buffer);
+  }
+
+  u16(value: number): this {
+    this.#view.setUint16(this.#at, value, true);
+    this.#at += 2;
+    return this;
+  }
+
+  u32(value: number): this {
+    this.#view.setUint32(this.#at, value, true);
+    this.#at += 4;
+    return this;
+  }
+
+  raw(bytes: Uint8Array): this {
+    this.bytes.set(bytes, this.#at);
+    this.#at += bytes.length;
+    return this;
+  }
 }
 
 interface Prepared {
@@ -55,67 +96,36 @@ interface Prepared {
 }
 
 export function storedZip(entries: readonly ZipEntry[], when: Date = new Date()): Uint8Array {
-  const encoder = new TextEncoder();
   const time = dosTime(when);
   const date = dosDate(when);
   const prepared = entries.reduce<Prepared[]>((list, entry) => {
     const last = list.at(-1);
     const offset = last ? last.offset + LOCAL_HEADER_SIZE + last.name.length + last.bytes.length : 0;
-    return [...list, { name: encoder.encode(entry.name), bytes: entry.bytes, crc: crc32(entry.bytes), offset }];
+    return [...list, { name: NAME_ENCODER.encode(entry.name), bytes: entry.bytes, crc: crc32(entry.bytes), offset }];
   }, []);
   const localSize = prepared.reduce((sum, entry) => sum + LOCAL_HEADER_SIZE + entry.name.length + entry.bytes.length, 0);
   const centralSize = prepared.reduce((sum, entry) => sum + CENTRAL_HEADER_SIZE + entry.name.length, 0);
-  const output = new Uint8Array(localSize + centralSize + END_OF_DIRECTORY_SIZE);
-  const view = new DataView(output.buffer);
-  let at = 0;
-  const u16 = (value: number): void => {
-    view.setUint16(at, value, true);
-    at += 2;
-  };
-  const u32 = (value: number): void => {
-    view.setUint32(at, value, true);
-    at += 4;
-  };
-  const raw = (bytes: Uint8Array): void => {
-    output.set(bytes, at);
-    at += bytes.length;
-  };
-  const shared = (entry: Prepared): void => {
-    u16(ZIP_VERSION);
-    u16(UTF8_NAMES);
-    u16(STORED);
-    u16(time);
-    u16(date);
-    u32(entry.crc);
-    u32(entry.bytes.length);
-    u32(entry.bytes.length);
-    u16(entry.name.length);
-    u16(0);
-  };
+  const writer = new LittleEndianWriter(localSize + centralSize + END_OF_DIRECTORY_SIZE);
+  const shared = (entry: Prepared): LittleEndianWriter =>
+    writer
+      .u16(ZIP_VERSION)
+      .u16(UTF8_NAMES)
+      .u16(STORED)
+      .u16(time)
+      .u16(date)
+      .u32(entry.crc)
+      .u32(entry.bytes.length)
+      .u32(entry.bytes.length)
+      .u16(entry.name.length)
+      .u16(0);
   prepared.forEach((entry) => {
-    u32(LOCAL_HEADER);
-    shared(entry);
-    raw(entry.name);
-    raw(entry.bytes);
+    writer.u32(LOCAL_HEADER);
+    shared(entry).raw(entry.name).raw(entry.bytes);
   });
   prepared.forEach((entry) => {
-    u32(CENTRAL_HEADER);
-    u16(ZIP_VERSION);
-    shared(entry);
-    u16(0);
-    u16(0);
-    u16(0);
-    u32(0);
-    u32(entry.offset);
-    raw(entry.name);
+    writer.u32(CENTRAL_HEADER).u16(ZIP_VERSION);
+    shared(entry).u16(0).u16(0).u16(0).u32(0).u32(entry.offset).raw(entry.name);
   });
-  u32(END_OF_DIRECTORY);
-  u16(0);
-  u16(0);
-  u16(prepared.length);
-  u16(prepared.length);
-  u32(centralSize);
-  u32(localSize);
-  u16(0);
-  return output;
+  writer.u32(END_OF_DIRECTORY).u16(0).u16(0).u16(prepared.length).u16(prepared.length).u32(centralSize).u32(localSize).u16(0);
+  return writer.bytes;
 }

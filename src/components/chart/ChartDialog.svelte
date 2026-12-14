@@ -8,11 +8,12 @@
     width: string;
     height?: string;
     onclose: () => void;
+    locked?: boolean;
     focus?: () => HTMLElement | null | undefined;
     children: Snippet;
   }
 
-  let { title, width, height, onclose, focus, children }: Props = $props();
+  let { title, width, height, onclose, locked = false, focus, children }: Props = $props();
   const id = $props.id();
   const returnFocus = document.activeElement;
 
@@ -28,8 +29,12 @@
     });
   });
 
+  function dismiss(): void {
+    if (!locked) onclose();
+  }
+
   function onpointerdown(event: PointerEvent): void {
-    if (event.target === event.currentTarget) onclose();
+    if (event.target === event.currentTarget) dismiss();
   }
 </script>
 
@@ -43,11 +48,11 @@
     aria-modal="true"
     aria-labelledby="{id}-title"
     tabindex="-1"
-    {@attach modalKeys(onclose, () => heading)}
+    {@attach modalKeys(dismiss, () => heading)}
   >
     <header class="dialog-head">
       <h2 id="{id}-title" tabindex="-1" bind:this={heading}>{title}</h2>
-      <IconButton icon="close" label="Close" onclick={onclose} />
+      <IconButton icon="close" label="Close" disabled={locked} onclick={dismiss} />
     </header>
     {@render children()}
   </div>

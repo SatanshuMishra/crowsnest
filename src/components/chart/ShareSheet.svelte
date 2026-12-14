@@ -17,7 +17,7 @@
   import ChartDialog from "./ChartDialog.svelte";
   import ChartIcon from "./ChartIcon.svelte";
 
-  type Busy = "copy-image" | "save-image" | "copy-code" | "open-code" | null;
+  type Busy = "copy-image" | "save-image" | "copy-pictures" | "save-pictures" | "copy-code" | "open-code" | null;
 
   const id = $props.id();
   const OPEN_FAILED = "That code could not be opened. Copy it again from the sender.";
@@ -37,6 +37,7 @@
   const exportedPages = $derived(several ? planPages(chart.library, exporting).length : 0);
   const tooManyToCopy = $derived(exportedPages > MAX_SHEET_PAGES);
   const showOpen = $derived(opening || (!several && !plan));
+  const drawingPictures = $derived(busy === "copy-pictures" || busy === "save-pictures");
   const planCount = (count: number): string => `${count} ${count === 1 ? "plan" : "plans"}`;
   const pageCount = (count: number): string => `${count} ${count === 1 ? "page" : "pages"}`;
   const reason = (error: unknown): string => (error instanceof Error && error.message ? error.message : String(error));
@@ -47,7 +48,6 @@
       ink = true;
       pasted = "";
       importError = null;
-      busy = null;
     });
   });
 
@@ -113,9 +113,8 @@
     });
   }
 
-  function copyPictures(): void {
-    const planIds = exporting;
-    void run("copy-image", async () => {
+  function copyPictures(planIds: readonly string[]): void {
+    void run("copy-pictures", async () => {
       try {
         const count = await copyPlansImage(planIds, { includeInk: ink });
         toasts.show({
@@ -123,21 +122,20 @@
           body: `${pageCount(count)} from ${planCount(planIds.length)} in one picture. Paste it into Discord or any chat.`,
         });
       } catch (error) {
-        failed(error, copyPictures);
+        failed(error, () => copyPictures(planIds));
       }
     });
   }
 
-  function savePictures(): void {
-    const planIds = exporting;
-    void run("save-image", async () => {
+  function savePictures(planIds: readonly string[]): void {
+    void run("save-pictures", async () => {
       try {
         const count = await savePlansZip(planIds, { includeInk: ink });
         if (count !== null) {
           toasts.show({ title: "Pictures saved", body: `A ZIP with a PNG for each of the ${pageCount(count)}.` });
         }
       } catch (error) {
-        failed(error, savePictures);
+        failed(error, () => savePictures(planIds));
       }
     });
   }
@@ -186,6 +184,7 @@
   <ChartDialog
     title={opening ? "Open a plan" : several ? `Export ${planCount(exporting.length)}` : plan ? `Share ${plan.name}` : "Open a plan"}
     width="34rem"
+    locked={drawingPictures}
     onclose={close}
   >
     <div class="body">
@@ -200,10 +199,15 @@
             <p class="muted">{TOO_MANY_PAGES_MESSAGE}</p>
           {/if}
           <div class="actions">
-            <Button size="sm" busy={busy === "copy-image"} disabled={exportedPages === 0 || tooManyToCopy} onclick={copyPictures}>
+            <Button
+              size="sm"
+              busy={busy === "copy-pictures"}
+              disabled={exportedPages === 0 || tooManyToCopy}
+              onclick={() => copyPictures(exporting)}
+            >
               <ChartIcon name="image" size={16} />Copy picture
             </Button>
-            <Button size="sm" busy={busy === "save-image"} disabled={exportedPages === 0} onclick={savePictures}>
+            <Button size="sm" busy={busy === "save-pictures"} disabled={exportedPages === 0} onclick={() => savePictures(exporting)}>
               <ChartIcon name="download" size={16} />Save ZIP
             </Button>
             <label class="check"><input type="checkbox" bind:checked={ink} /> Include ink</label>

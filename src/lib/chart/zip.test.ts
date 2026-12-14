@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crc32, dosDate, dosTime, storedZip, uniqueNames } from "./zip";
+import { crc32, dosDate, dosTime, storedZip, storedZipSize, uniqueNames } from "./zip";
 
 interface ReadEntry {
   name: string;
@@ -52,6 +52,15 @@ describe("storedZip", () => {
     expect(entries.every((entry) => entry.flags === 0x0800)).toBe(true);
   });
 
+  it("knows an archive's size from its names and file sizes before any file is read", () => {
+    const files = [
+      { name: "North push - 1 Spawn.png", bytes: new Uint8Array(1200) },
+      { name: "Тихая гавань - 1 Старт.png", bytes: new Uint8Array(37) },
+    ];
+    expect(storedZipSize(files.map((file) => ({ name: file.name, size: file.bytes.length })))).toBe(storedZip(files).length);
+    expect(storedZipSize([])).toBe(storedZip([]).length);
+  });
+
   it("dates files in the MS-DOS format zip readers expect", () => {
     const when = new Date(2026, 11, 14, 9, 30, 41);
     expect(dosTime(when)).toBe((9 << 11) | (30 << 5) | 20);
@@ -66,6 +75,14 @@ describe("uniqueNames", () => {
       "plan - 1 spawn (2).png",
       "Plan - 1 Spawn (3).png",
       "Other.png",
+    ]);
+  });
+
+  it("skips a number another file already holds", () => {
+    expect(uniqueNames(["Cap rush.png", "Cap rush (2).png", "Cap rush.png"])).toEqual([
+      "Cap rush.png",
+      "Cap rush (2).png",
+      "Cap rush (3).png",
     ]);
   });
 });

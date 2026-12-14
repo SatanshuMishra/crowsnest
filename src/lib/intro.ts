@@ -325,6 +325,55 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 14,
+    appVersion: "1.9.0",
+    appearanceSteps: false,
+    highlights: [
+      {
+        title: "Chart room refinements",
+        body: "Plan, tidy and share faster across the Chart room.",
+        hero: { kind: "glyphs", icons: ["mirror"] },
+        wash: "teal",
+        points: [
+          "Export several plans at once",
+          "Flip a selection to the other half of the map",
+          "Ink pen and eraser in the right-click menu",
+          "Page options on a right-click",
+        ],
+      },
+    ],
+    notes: [
+      {
+        title: "Export several plans",
+        body: "Ctrl+click or Shift+click plans in the plan list, then right-click them to copy every plan’s code in one go.",
+      },
+      {
+        title: "Open several codes",
+        body: "Paste several plan codes into Open a plan, and Crowsnest opens every one of them.",
+      },
+      {
+        title: "Flip in place",
+        body: "Flip vertically and Flip horizontally now move the selected ships to the other half of the map instead of adding a copy, so duplicate first to keep the originals.",
+      },
+      {
+        title: "Page options",
+        body: "Right-click a page tab at the bottom of the Chart room for its options, in place of the three-dots button.",
+      },
+      {
+        title: "Centred page tabs",
+        body: "Page names and clocks now sit in the middle of their tabs.",
+      },
+      {
+        title: "Select off the map",
+        body: "Drag a selection box past the edge of the map to pick up ships that were moved off it.",
+      },
+      {
+        title: "Ink from the menu",
+        body: "The right-click menu on the board has an Ink ring with the ink pen and eraser, and the presenting menu now has the eraser too.",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

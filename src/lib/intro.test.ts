@@ -35,7 +35,7 @@ function card(title: string, wash: Wash): Feature {
 function laterRelease(highlights: readonly Feature[]): Release {
   return {
     version: INTRO_VERSION + 1,
-    appVersion: "1.9.0",
+    appVersion: "1.10.0",
     appearanceSteps: false,
     highlights,
     notes: [{ title: "Division marks", body: "Players who queued together share a mark." }],
@@ -86,20 +86,25 @@ describe("onboardingPages", () => {
     expect(WELCOME.filter((feature) => /\b(now|new)\b/i.test(feature.body))).toEqual([]);
   });
 
-  it("shows a player who updated from 1.6.0, 1.7.0 or 1.7.2 the release notes card alone", () => {
-    expect(titles(onboardingPages("release", 10))).toEqual(["Release notes"]);
-    expect(titles(onboardingPages("release", 11))).toEqual(["Release notes"]);
-    expect(titles(onboardingPages("release", 12))).toEqual(["Release notes"]);
+  it("shows a player who updated from 1.6.0, 1.7.0 or 1.7.2 the Chart room card, then the release notes card", () => {
+    const expected = ["Chart room refinements", "Release notes"];
+    expect(titles(onboardingPages("release", 10))).toEqual(expected);
+    expect(titles(onboardingPages("release", 11))).toEqual(expected);
+    expect(titles(onboardingPages("release", 12))).toEqual(expected);
+  });
+
+  it("shows a player who updated from 1.8.0 the Chart room card alone", () => {
+    expect(titles(onboardingPages("release", 13))).toEqual(["Chart room refinements"]);
   });
 
   it("shows a player who saw no release the three newest cards and then the appearance steps", () => {
-    const expected = ["Release notes", "Chart room tools", "Chart room", ...STEPS];
+    const expected = ["Chart room refinements", "Release notes", "Chart room tools", ...STEPS];
     expect(titles(onboardingPages("release", null))).toEqual(expected);
     expect(titles(onboardingPages("release", 0))).toEqual(expected);
   });
 
   it("shows a player who saw the first release the same three cards without the appearance steps", () => {
-    expect(titles(onboardingPages("release", 1))).toEqual(["Release notes", "Chart room tools", "Chart room"]);
+    expect(titles(onboardingPages("release", 1))).toEqual(["Chart room refinements", "Release notes", "Chart room tools"]);
   });
 
   it("shows every What’s new page as a card from a release", () => {
@@ -120,7 +125,7 @@ describe("onboardingPages", () => {
     expect(titles(onboardingPages("release", 11, [...RELEASES, TWO_CARDS]))).toEqual([
       "Division marks",
       "Ship notes",
-      "Release notes",
+      "Chart room refinements",
     ]);
   });
 
@@ -131,7 +136,7 @@ describe("onboardingPages", () => {
 });
 
 describe("WELCOME and RELEASES", () => {
-  it("keeps the release numbers players already saved and ends at release 13", () => {
+  it("keeps the release numbers players already saved and ends at release 14", () => {
     expect(RELEASES.map((release) => [release.version, release.appVersion])).toEqual([
       [1, "1.1.0"],
       [2, "1.2.0"],
@@ -142,8 +147,9 @@ describe("WELCOME and RELEASES", () => {
       [11, "1.7.0"],
       [12, "1.7.2"],
       [13, "1.8.0"],
+      [14, "1.9.0"],
     ]);
-    expect(INTRO_VERSION).toBe(13);
+    expect(INTRO_VERSION).toBe(14);
     expect(INTRO_VERSION).toBe(RELEASES.at(-1)?.version);
   });
 
@@ -187,9 +193,18 @@ describe("WELCOME and RELEASES", () => {
   });
 
   it("points the release that ships the release notes at them with the notes glyph", () => {
+    const notesRelease = RELEASES.find((release) => release.appVersion === "1.8.0");
+    expect(notesRelease?.highlights.map((feature) => feature.hero)).toEqual([{ kind: "glyphs", icons: ["notes"] }]);
+  });
+
+  it("groups the 1.9.0 Chart room changes on one card under the flip glyph, with every change in the notes", () => {
     const newest = RELEASES.at(-1);
     expect(newest?.appearanceSteps).toBe(false);
-    expect(newest?.highlights.map((feature) => feature.hero)).toEqual([{ kind: "glyphs", icons: ["notes"] }]);
+    expect(newest?.highlights.map((feature) => [feature.title, feature.hero])).toEqual([
+      ["Chart room refinements", { kind: "glyphs", icons: ["mirror"] }],
+    ]);
+    expect(newest?.highlights[0]?.points).toHaveLength(4);
+    expect(newest?.notes).toHaveLength(7);
   });
 });
 
@@ -259,7 +274,8 @@ describe("notesLinkOn", () => {
 
   it("links to the release notes from the last What’s new card alone", () => {
     expect(linkedPages(onboardingPages("release", 1))).toEqual([false, false, true]);
-    expect(linkedPages(onboardingPages("release", 11))).toEqual([true]);
+    expect(linkedPages(onboardingPages("release", 11))).toEqual([false, true]);
+    expect(linkedPages(onboardingPages("release", 13))).toEqual([true]);
   });
 
   it("keeps the link on the last card when the appearance steps follow", () => {
@@ -279,8 +295,9 @@ describe("notesLinkOn", () => {
 });
 
 describe("releaseNotes", () => {
-  it("lists every release newest first, starting with 1.8.0", () => {
+  it("lists every release newest first, starting with 1.9.0", () => {
     expect(releaseNotes().map((release) => release.appVersion)).toEqual([
+      "1.9.0",
       "1.8.0",
       "1.7.2",
       "1.7.0",
@@ -291,7 +308,16 @@ describe("releaseNotes", () => {
       "1.2.0",
       "1.1.0",
     ]);
-    expect(releaseNotes()[0]?.notes.map((note) => note.title)).toEqual(["Release notes", "Shorter What’s new"]);
+    expect(releaseNotes()[0]?.notes.map((note) => note.title)).toEqual([
+      "Export several plans",
+      "Open several codes",
+      "Flip in place",
+      "Page options",
+      "Centred page tabs",
+      "Select off the map",
+      "Ink from the menu",
+    ]);
+    expect(releaseNotes()[1]?.notes.map((note) => note.title)).toEqual(["Release notes", "Shorter What’s new"]);
   });
 
   it("keeps changes that never had a card", () => {
@@ -301,7 +327,7 @@ describe("releaseNotes", () => {
 
   it("leaves out a release with nothing to note", () => {
     const silent: Release = { ...NOTES_ONLY, notes: [] };
-    expect(releaseNotes([...RELEASES, silent])[0]?.appVersion).toBe("1.8.0");
+    expect(releaseNotes([...RELEASES, silent])[0]?.appVersion).toBe("1.9.0");
   });
 });
 

@@ -511,7 +511,7 @@
 
   <div class="panel-foot">
     <Button variant="ghost" size="sm" onclick={newGroup}><ChartIcon name="group" size={16} />New group</Button>
-    <Button variant="ghost" size="sm" onclick={() => overlays.openSheet("share")}>
+    <Button variant="ghost" size="sm" onclick={() => overlays.openSheet("open")}>
       <ChartIcon name="enter" size={16} />Open a code
     </Button>
   </div>
@@ -688,9 +688,38 @@
     background: var(--surface-hover);
   }
 
-  .plan-row.picked {
-    background: var(--surface-hover);
-    box-shadow: inset 2px 0 0 var(--text);
+  .plan-row.picked,
+  .plan-row.picked:hover,
+  .plan-row.picked.menu-open,
+  .plan-row.picked.current {
+    background: var(--accent);
+  }
+
+  .plan-row.picked:hover {
+    background: var(--accent-strong);
+  }
+
+  .plan-row.picked .plan-open,
+  .plan-row.picked .plan-name {
+    color: var(--accent-contrast);
+  }
+
+  .plan-row.picked .plan-meta {
+    color: color-mix(in srgb, var(--accent-contrast) 72%, var(--accent));
+  }
+
+  .plan-row.picked .plan-open:focus-visible {
+    outline-color: var(--accent-contrast);
+  }
+
+  .plan-row.picked:has(+ .plan-row.picked) {
+    border-bottom-right-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .plan-row.picked + .plan-row.picked {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
   }
 
   .editing {

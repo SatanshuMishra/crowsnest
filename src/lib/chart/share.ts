@@ -134,6 +134,7 @@ export async function readShareCode(code: string): Promise<SharePayload> {
 }
 
 export async function shareCodes(library: Library, planIds: readonly string[], options: ShareOptions = {}): Promise<string> {
+  if (planIds.length > MAX_SHARED_PLANS) throw new ShareCodeError(SHARE_MESSAGES.tooMany);
   const codes = await Promise.all(planIds.map((planId) => shareCode(library, planId, options)));
   return codes.join("\n");
 }

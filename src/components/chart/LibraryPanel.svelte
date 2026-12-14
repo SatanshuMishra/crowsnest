@@ -12,6 +12,7 @@
   } from "../../lib/chart/actions";
   import { chrome, startRename, stopRename } from "../../lib/chart/chrome.svelte";
   import { overlays } from "../../lib/chart/overlays.svelte";
+  import { MAX_SHARED_PLANS } from "../../lib/chart/share";
   import {
     inListOrder,
     libraryView,
@@ -57,7 +58,7 @@
   let dragging = $state<string | null>(null);
   let drop = $state.raw<DropSpot | null>(null);
   let menu = $state.raw<RowMenu | null>(null);
-  let picked = $state.raw<readonly string[]>([]);
+  let pickedIds = $state.raw<readonly string[]>([]);
   let anchor: string | null = null;
   let cancelled = false;
 
@@ -71,6 +72,7 @@
   const battle = $derived(chart.ui.battle);
   const battlePlans = $derived(battle ? plansOnMap(chart.library, battle.mapId) : []);
   const leaving = $derived(dragging !== null && homeOf(dragging) !== undefined);
+  const picked = $derived(pickedIds.filter((id) => chart.library.plans[id] !== undefined));
   const treeOrder = $derived([...groups.flatMap((view) => (view.open ? view.plans : [])), ...topLevel].map((plan) => plan.id));
   const battleOrder = $derived(battlePlans.map((plan) => plan.id));
   const orderOf = (place: RowPlace): readonly string[] => (place === "tree" ? treeOrder : battleOrder);
@@ -83,20 +85,20 @@
 
   function clickPlan(event: MouseEvent, plan: Plan, place: RowPlace) {
     if (event.shiftKey) {
-      picked = pickedRange(orderOf(place), anchor ?? openSeed(place), plan.id);
+      pickedIds = pickedRange(orderOf(place), anchor ?? openSeed(place), plan.id);
       return;
     }
     if (event.ctrlKey || event.metaKey) {
       togglePick(plan, place);
       return;
     }
-    picked = [];
+    pickedIds = [];
     anchor = plan.id;
     chart.openPlan(plan.id);
   }
 
   function togglePick(plan: Plan, place: RowPlace) {
-    picked = toggledPick(picked, plan.id, openSeed(place));
+    pickedIds = toggledPick(picked, plan.id, openSeed(place));
     anchor = plan.id;
   }
 
@@ -108,7 +110,7 @@
     }
     if (event.key === "Escape" && picked.length) {
       event.preventDefault();
-      picked = [];
+      pickedIds = [];
       return;
     }
     menuFromKeys(event, planMenu(plan, place));
@@ -194,7 +196,9 @@
 
   function pickedEntries(count: number): MenuEntry[] {
     return [
-      { kind: "action", id: "export", label: `Export ${pickCount(count)}`, icon: "share" },
+      count > MAX_SHARED_PLANS
+        ? { kind: "action", id: "export", label: `Export at most ${MAX_SHARED_PLANS} plans at a time`, icon: "share", disabled: true }
+        : { kind: "action", id: "export", label: `Export ${pickCount(count)}`, icon: "share" },
       { kind: "separator" },
       { kind: "action", id: "clear", label: "Clear the selection", icon: "close" },
     ];
@@ -202,7 +206,7 @@
 
   function pickPicked(choice: string, place: RowPlace) {
     if (choice === "export") overlays.exportPlans(inListOrder(orderOf(place), picked));
-    picked = [];
+    pickedIds = [];
   }
 
   const pickedMenu =
@@ -220,7 +224,7 @@
     (plan: Plan, place: RowPlace): MenuOpener =>
     (home, anchor) => {
       if (picked.length > 1 && picked.includes(plan.id)) return pickedMenu(plan, place)(home, anchor);
-      picked = [];
+      pickedIds = [];
       return singleMenu(plan, place)(home, anchor);
     };
 

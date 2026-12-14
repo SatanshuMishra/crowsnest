@@ -277,6 +277,8 @@
               aria-selected={active}
               tabindex={active ? 0 : -1}
               title="Double-click or press F2 to rename, right-click for page options"
+              aria-haspopup="menu"
+              aria-keyshortcuts="Shift+F10"
               onclick={() => showPage(page.id)}
               ondblclick={() => (editing = page.id)}
               oncontextmenu={(event) => pageContext(event, page.id)}

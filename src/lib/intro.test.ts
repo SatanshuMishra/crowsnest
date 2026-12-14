@@ -314,8 +314,8 @@ describe("releaseNotes", () => {
       "Flip in place",
       "Page options",
       "Centred page tabs",
-      "Select off the map",
-      "Ink from the menu",
+      "Select off map",
+      "Ink ring",
     ]);
     expect(releaseNotes()[1]?.notes.map((note) => note.title)).toEqual(["Release notes", "Shorter What’s new"]);
   });

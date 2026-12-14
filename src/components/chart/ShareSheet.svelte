@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { copyPageImage, savePageImage } from "../../lib/chart/image";
   import { overlays } from "../../lib/chart/overlays.svelte";
-  import { importPayload, readShareCodes, shareCode, ShareCodeError, shareCodes } from "../../lib/chart/share";
+  import { importPayload, readShareCodes, ShareCodeError, shareCodes } from "../../lib/chart/share";
   import { chart } from "../../lib/chart/store.svelte";
   import { toasts } from "../../lib/toast.svelte";
   import Button from "../ui/Button.svelte";
@@ -24,7 +24,7 @@
   const open = $derived(overlays.sheet === "share");
   const plan = $derived(chart.plan);
   const exporting = $derived(overlays.exportPlanIds.filter((planId) => chart.library.plans[planId] !== undefined));
-  const several = $derived(exporting.length > 1);
+  const several = $derived(overlays.exportPlanIds.length > 0);
   const planCount = (count: number): string => `${count} ${count === 1 ? "plan" : "plans"}`;
   const pageCount = (count: number): string => `${count} ${count === 1 ? "page" : "pages"}`;
   const reason = (error: unknown): string => (error instanceof Error && error.message ? error.message : String(error));
@@ -40,14 +40,14 @@
   });
 
   $effect(() => {
-    if (!open || (!plan && !several)) return;
+    if (!open || (several ? exporting.length === 0 : !plan)) return;
     const library = chart.library;
     const planIds = several ? exporting : plan ? [plan.id] : [];
     const withInk = ink;
     let stale = false;
     code = null;
     codeFailed = false;
-    const making = planIds.length > 1 ? shareCodes(library, planIds, { ink: withInk }) : shareCode(library, planIds[0] ?? "", { ink: withInk });
+    const making = shareCodes(library, planIds, { ink: withInk });
     making.then(
       (made) => {
         if (!stale) code = made;
@@ -151,13 +151,15 @@
       {#if several}
         <section aria-labelledby="{id}-codes">
           <h3 id="{id}-codes">{planCount(exporting.length)} as codes</h3>
-          <p class="muted">One code per line. Paste them all into Open a plan, in any Crowsnest, to get every plan back.</p>
+          <p class="muted">One code per line. Paste them all into Open a plan, in Crowsnest 1.9.0 or later, to get every plan back.</p>
           <textarea
             class="code"
             readonly
             rows="4"
             aria-label="Plan codes"
-            value={code ?? (codeFailed ? "The codes could not be made." : "Making the codes…")}
+            value={exporting.length === 0
+              ? "Those plans no longer exist."
+              : (code ?? (codeFailed ? "The codes could not be made." : "Making the codes…"))}
           ></textarea>
           <div class="actions">
             <Button size="sm" busy={busy === "copy-code"} disabled={!code} onclick={copyCode}>

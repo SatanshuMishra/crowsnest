@@ -338,7 +338,7 @@ export const RELEASES: readonly Release[] = [
         points: [
           "Export several plans at once",
           "Flip a selection to the other half of the map",
-          "Ink pen and eraser in the right-click menu",
+          "An Ink ring in the right-click menu",
           "Page options on a right-click",
         ],
       },
@@ -365,12 +365,12 @@ export const RELEASES: readonly Release[] = [
         body: "Page names and clocks now sit in the middle of their tabs.",
       },
       {
-        title: "Select off the map",
+        title: "Select off map",
         body: "Drag a selection box past the edge of the map to pick up ships that were moved off it.",
       },
       {
-        title: "Ink from the menu",
-        body: "The right-click menu on the board has an Ink ring with the ink pen and eraser, and the presenting menu now has the eraser too.",
+        title: "Ink ring",
+        body: "The Discuss ring in the board’s right-click menu is now Ink, led by the ink pen and eraser, and the presenting menu gains the eraser.",
       },
     ],
   },

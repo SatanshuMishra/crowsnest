@@ -163,6 +163,16 @@ describe("codes for several plans", () => {
     expect(read.map((entry) => entry.plan.name)).toEqual(["North push"]);
   });
 
+  it("exports as many plans at once as one paste opens, and refuses one more", async () => {
+    const base = library();
+    const ids = Array.from({ length: MAX_SHARED_PLANS + 1 }, (_, index) => `plan-${index}`);
+    const plans = Object.fromEntries(ids.map((id) => [id, { ...base.plans["plan-a"]!, id, name: id }]));
+    const many = { ...base, plans };
+    const text = await shareCodes(many, ids.slice(0, MAX_SHARED_PLANS));
+    expect(await readShareCodes(text)).toHaveLength(MAX_SHARED_PLANS);
+    await expect(shareCodes(many, ids)).rejects.toThrow(SHARE_MESSAGES.tooMany);
+  });
+
   it("refuses text that is not codes, and more codes than one paste should hold", async () => {
     await expect(readShareCodes("hello CRN1.abc")).rejects.toThrow(SHARE_MESSAGES.notCode);
     const code = await shareCode(library(), "plan-a");

@@ -76,6 +76,7 @@ pub fn run() {
             chart::commands::chart_library,
             chart::commands::chart_save_library,
             chart::commands::chart_save_image,
+            chart::commands::chart_save_zip,
         ])
         .run(tauri::generate_context!())
         .expect("Crowsnest failed to start");

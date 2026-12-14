@@ -8,4 +8,5 @@ export const chartApi = {
   library: () => invoke<unknown>("chart_library"),
   saveLibrary: (library: Library, setAside = false) => invoke<void>("chart_save_library", { library, setAside }),
   saveImage: (path: string, pngBase64: string) => invoke<void>("chart_save_image", { path, pngBase64 }),
+  saveZip: (path: string, zipBase64: string) => invoke<void>("chart_save_zip", { path, zipBase64 }),
 };

@@ -1,4 +1,6 @@
+import { flushSync } from "svelte";
 import { clamp } from "./geometry";
+import { BoardHold, boardStage } from "./hold";
 import {
   blendView,
   clampToSquare,
@@ -58,6 +60,8 @@ export const boardTools = new BoardTools(chart, {
   },
   panBy,
 });
+
+export const boardHold = new BoardHold(boardStage(chart, board, boardTools, flushSync));
 
 function origin(): Point {
   const rect = board.svg?.getBoundingClientRect();

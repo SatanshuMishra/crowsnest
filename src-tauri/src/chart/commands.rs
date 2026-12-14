@@ -77,3 +77,12 @@ pub async fn chart_save_image(path: String, png_base64: String) -> Result<(), St
         .unwrap_or(Err(PlanError::ImageNotSaved))
         .map_err(|error| error.to_string())
 }
+
+#[tauri::command]
+pub async fn chart_save_zip(path: String, zip_base64: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || plans::save_zip(&path, &zip_base64))
+        .await
+        .unwrap_or(Err(PlanError::ArchiveNotSaved))
+        .map_err(|error| error.to_string())
+}

@@ -523,6 +523,10 @@ export class BoardTools {
     return had;
   }
 
+  setRulers(rulers: Ruler[]): void {
+    this.#rulers = rulers;
+  }
+
   keepLastRuler(): void {
     if (this.#rulers.length > 1) this.#rulers = this.#rulers.slice(-1);
   }

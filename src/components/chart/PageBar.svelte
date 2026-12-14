@@ -11,10 +11,11 @@
     type NewPageKind,
   } from "../../lib/chart/actions";
   import { steppedIndex } from "../../lib/chart/roving";
-  import { isClock } from "../../lib/chart/panels";
+  import { isClock, pointRect, type Rect } from "../../lib/chart/panels";
   import { chart } from "../../lib/chart/store.svelte";
   import type { ChartIconName } from "../../lib/chart/ui-types";
   import MenuButton, { type MenuEntry } from "./MenuButton.svelte";
+  import MenuPopover from "./MenuPopover.svelte";
 
   interface AddChoice {
     kind: NewPageKind;
@@ -57,6 +58,7 @@
   let overflowEnd = $state(false);
   let editing = $state<string | null>(null);
   let dragging: string | null = null;
+  let menu = $state.raw<{ pageId: string; anchor: Rect; home: HTMLElement } | null>(null);
 
   const pageEntries = $derived<MenuEntry[]>([
     { kind: "action", id: "rename", label: "Rename and set clock", icon: "rename" },
@@ -137,6 +139,32 @@
     if (choice === "clear-ink") clearPage("ink");
     if (choice === "clear-all") clearPage("all");
     if (choice === "delete") deletePage(pageId);
+  }
+
+  const isMenuKey = (event: KeyboardEvent): boolean =>
+    event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+
+  function openPageMenu(pageId: string, home: HTMLElement, anchor: Rect) {
+    showPage(pageId);
+    menu = { pageId, anchor, home };
+  }
+
+  function pageContext(event: MouseEvent & { currentTarget: EventTarget & HTMLElement }, pageId: string) {
+    event.preventDefault();
+    openPageMenu(pageId, event.currentTarget, pointRect(event.clientX, event.clientY));
+  }
+
+  function pageMenuKeys(event: KeyboardEvent & { currentTarget: EventTarget & HTMLElement }, pageId: string) {
+    if (!isMenuKey(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openPageMenu(pageId, event.currentTarget, event.currentTarget.getBoundingClientRect());
+  }
+
+  function closeMenu(returnFocus: boolean) {
+    const home = menu?.home;
+    menu = null;
+    if (returnFocus) home?.focus();
   }
 
   function addPage(choice: string) {
@@ -237,7 +265,7 @@
             class:active
             data-page={page.id}
             role="presentation"
-            draggable="true"
+            draggable={menu?.pageId !== page.id}
             ondragstart={(event) => dragStart(event, page.id)}
             ondragover={dragOver}
             ondrop={(event) => drop(event, page.id)}
@@ -248,25 +276,36 @@
               role="tab"
               aria-selected={active}
               tabindex={active ? 0 : -1}
-              title="Double-click or press F2 to rename"
+              title="Double-click or press F2 to rename, right-click for page options"
               onclick={() => showPage(page.id)}
               ondblclick={() => (editing = page.id)}
+              oncontextmenu={(event) => pageContext(event, page.id)}
+              onkeydown={(event) => pageMenuKeys(event, page.id)}
             >
-              <span class="page-index num">{index + 1}</span>
-              <span class="page-name">{page.name}</span>
-              <span class="page-clock num">{page.clock}</span>
+              <span class="page-text">
+                <span class="page-index num">{index + 1}</span>
+                <span class="page-name">{page.name}</span>
+                <span class="page-clock num">{page.clock}</span>
+              </span>
               {#if page.ink.length}
                 <span class="ink-dot" aria-hidden="true"></span>
                 <span class="visually-hidden">, has ink</span>
               {/if}
             </button>
-            {#if active}
-              <MenuButton small icon="more" label="Page options" placement="above" entries={pageEntries} onpick={pickPage} />
-            {/if}
           </div>
         {/if}
       {/each}
     </div>
+    {#if menu}
+      <MenuPopover
+        label="Page options"
+        entries={pageEntries}
+        anchor={menu.anchor}
+        placement="above"
+        onpick={pickPage}
+        onclose={closeMenu}
+      />
+    {/if}
     <MenuButton icon="plus" label="Add a page" placement="above" entries={ADD_ENTRIES} onpick={addPage} />
     <span class="pagebar-note">
       {pages.length > 1 ? "Page Up and Page Down step through phases" : "Add a page for each phase of the battle"}
@@ -312,13 +351,9 @@
     align-items: center;
   }
 
-  .page-tab.active {
-    padding-right: var(--space-1);
-  }
-
   [role="tab"] {
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-2);
     height: var(--pagebar-height);
     padding: 0 var(--space-3);
@@ -344,6 +379,12 @@
     font-weight: var(--weight-strong);
   }
 
+  .page-text {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+
   .page-index,
   .page-clock {
     color: var(--text-faint);
@@ -355,7 +396,6 @@
   }
 
   .ink-dot {
-    align-self: center;
     width: 6px;
     height: 6px;
     border-radius: 50%;

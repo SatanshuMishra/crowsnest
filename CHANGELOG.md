@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.10.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.9.0...v1.10.0) (2026-12-14)
+
+
+### Features
+
+* **chart:** export pictures of several plans and clearer plan picks ([6963b5d](https://github.com/SatanshuMishra/crowsnest/commit/6963b5d4a05ccff3f21381c612fde36def77851d))
+* **chart:** export pictures of several plans and open codes on their own ([134e274](https://github.com/SatanshuMishra/crowsnest/commit/134e2749882243fb3ddab72aad184911f584112b))
+* **chart:** save a ZIP of pictures from Rust ([bb3d816](https://github.com/SatanshuMishra/crowsnest/commit/bb3d8166610c53d4f5f3b4aaf9ced06563f8d302))
+
+
+### Bug Fixes
+
+* **chart:** line up exported pictures across maps and give the board back ([2b9c6c3](https://github.com/SatanshuMishra/crowsnest/commit/2b9c6c352244e72669df2a84cf50216b19061690))
+* **chart:** make picked plans stand out from hovered ones ([aee6ed6](https://github.com/SatanshuMishra/crowsnest/commit/aee6ed666eb3f1af41dafebaeebc5374721c3aac))
+
 ## [1.9.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.8.0...v1.9.0) (2026-12-14)
 
 

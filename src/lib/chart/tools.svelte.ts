@@ -239,6 +239,7 @@ export class BoardTools {
   #path = $state.raw<PathDraft | null>(null);
   #pending = $state.raw<Pending | null>(null);
   #pointer = $state.raw<Point | null>(null);
+  #world = $state.raw<Point | null>(null);
   #inside = $state(false);
   #shift = $state(false);
   #alt = $state(false);
@@ -329,7 +330,7 @@ export class BoardTools {
     const lastTurn = path?.points.at(-1);
     const hovering = this.#inside && !gesture;
     return {
-      marquee: gesture?.kind === "marquee" && gesture.moved ? boxOf(gesture.start, p) : null,
+      marquee: gesture?.kind === "marquee" && gesture.moved ? boxOf(gesture.start, this.#world ?? p) : null,
       segment: segmentFrom && live && (tool === "arrow" || tool === "line" || tool === "curve") ? [segmentFrom, live] : null,
       circle: segmentFrom && live && tool === "circle" ? { c: segmentFrom, r: distance(segmentFrom, live) } : null,
       ruler: segmentFrom && live && tool === "ruler" ? { a: segmentFrom, b: live, knots } : null,
@@ -557,6 +558,7 @@ export class BoardTools {
     const map = this.#store.currentMap;
     if (!map || !this.#store.page) return false;
     this.#pointer = clampToSquare(input.world, map.imageKm);
+    this.#world = input.world;
     this.#inside = true;
     this.#shift = input.shift;
     this.#alt = input.alt;
@@ -671,7 +673,7 @@ export class BoardTools {
       return;
     }
     if (!id) {
-      this.#gesture = { kind: "marquee", start: this.#here(), startClient: input.client, additive: input.shift, moved: false };
+      this.#gesture = { kind: "marquee", start: input.world, startClient: input.client, additive: input.shift, moved: false };
       return;
     }
     const current = this.#store.ui.selection;
@@ -839,7 +841,7 @@ export class BoardTools {
       if (!dragged.additive) this.#store.setUi({ selection: [] });
       return;
     }
-    const hits = marqueeHits(this.#store.elements, dragged.start, this.#here(), this.#store.ui.layers.enemies);
+    const hits = marqueeHits(this.#store.elements, dragged.start, input.world, this.#store.ui.layers.enemies);
     const next = dragged.additive ? [...new Set([...this.#store.ui.selection, ...hits])] : hits;
     this.#store.setUi({ selection: next });
   }

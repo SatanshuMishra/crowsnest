@@ -15,12 +15,50 @@ pub const LIBRARY_FILE: &str = "chart-plans.json";
 pub const LIBRARY_LIMIT: usize = 20 * 1024 * 1024;
 pub const IMAGE_LIMIT: usize = 50 * 1024 * 1024;
 const ENCODED_IMAGE_LIMIT: usize = IMAGE_LIMIT.div_ceil(3) * 4;
+pub const ARCHIVE_LIMIT: usize = 200 * 1024 * 1024;
+const ENCODED_ARCHIVE_LIMIT: usize = ARCHIVE_LIMIT.div_ceil(3) * 4;
 const BACKUP_SUFFIX: &str = ".bak";
 const SET_ASIDE_SUFFIX: &str = ".unreadable-";
 const STAGING_SUFFIX: &str = ".tmp";
 const PNG_EXTENSION: &str = "png";
 const PNG_DATA_URL: &str = "data:image/png;base64,";
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const ZIP_EXTENSION: &str = "zip";
+const ZIP_DATA_URL: &str = "data:application/zip;base64,";
+const ZIP_SIGNATURE: [u8; 4] = [b'P', b'K', 0x03, 0x04];
+
+struct Payload {
+    extension: &'static str,
+    data_url: &'static str,
+    signature: &'static [u8],
+    encoded_limit: usize,
+    limit: usize,
+    wrong_path: PlanError,
+    too_large: PlanError,
+    wrong_content: PlanError,
+}
+
+const PNG_PAYLOAD: Payload = Payload {
+    extension: PNG_EXTENSION,
+    data_url: PNG_DATA_URL,
+    signature: &PNG_SIGNATURE,
+    encoded_limit: ENCODED_IMAGE_LIMIT,
+    limit: IMAGE_LIMIT,
+    wrong_path: PlanError::NotPngPath,
+    too_large: PlanError::ImageTooLarge,
+    wrong_content: PlanError::NotPngImage,
+};
+
+const ZIP_PAYLOAD: Payload = Payload {
+    extension: ZIP_EXTENSION,
+    data_url: ZIP_DATA_URL,
+    signature: &ZIP_SIGNATURE,
+    encoded_limit: ENCODED_ARCHIVE_LIMIT,
+    limit: ARCHIVE_LIMIT,
+    wrong_path: PlanError::NotZipPath,
+    too_large: PlanError::ArchiveTooLarge,
+    wrong_content: PlanError::NotZipArchive,
+};
 
 static STAGING_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -42,6 +80,14 @@ pub enum PlanError {
     NotPngImage,
     #[error("Crowsnest could not save the picture there. Choose another folder and try again.")]
     ImageNotSaved,
+    #[error("Picture sets can only be saved as ZIP files. Choose a file name ending in .zip.")]
+    NotZipPath,
+    #[error("The pictures are too large to save together. Pick fewer plans and try again.")]
+    ArchiveTooLarge,
+    #[error("The pictures could not be saved because the file is not a ZIP archive.")]
+    NotZipArchive,
+    #[error("Crowsnest could not save the pictures there. Choose another folder and try again.")]
+    ArchiveNotSaved,
 }
 
 pub fn read_library(path: &Path) -> Result<Value, PlanError> {
@@ -141,40 +187,46 @@ fn keep_backup(path: &Path) -> io::Result<()> {
 }
 
 pub fn save_image(path: &Path, png_base64: &str) -> Result<(), PlanError> {
-    if !is_png_path(path) {
-        return Err(PlanError::NotPngPath);
-    }
-    let png = decoded_png(png_base64)?;
+    let png = decoded_payload(&PNG_PAYLOAD, path, png_base64)?;
     write_atomically(path, &png).map_err(|error| {
         log::warn!("could not save a Chart room picture: {error}");
         PlanError::ImageNotSaved
     })
 }
 
-fn is_png_path(path: &Path) -> bool {
+pub fn save_zip(path: &Path, zip_base64: &str) -> Result<(), PlanError> {
+    let archive = decoded_payload(&ZIP_PAYLOAD, path, zip_base64)?;
+    write_atomically(path, &archive).map_err(|error| {
+        log::warn!("could not save a Chart room picture set: {error}");
+        PlanError::ArchiveNotSaved
+    })
+}
+
+fn has_absolute_path_with_extension(path: &Path, expected: &str) -> bool {
     path.is_absolute()
         && path
             .extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case(PNG_EXTENSION))
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
 }
 
-fn decoded_png(png_base64: &str) -> Result<Vec<u8>, PlanError> {
-    let encoded = png_base64.trim();
-    let encoded = encoded.strip_prefix(PNG_DATA_URL).unwrap_or(encoded);
-    if encoded.len() > ENCODED_IMAGE_LIMIT {
-        return Err(PlanError::ImageTooLarge);
+fn decoded_payload(kind: &Payload, path: &Path, base64: &str) -> Result<Vec<u8>, PlanError> {
+    if !has_absolute_path_with_extension(path, kind.extension) {
+        return Err(kind.wrong_path);
     }
-    let png = STANDARD
-        .decode(encoded)
-        .map_err(|_| PlanError::NotPngImage)?;
-    if png.len() > IMAGE_LIMIT {
-        return Err(PlanError::ImageTooLarge);
+    let encoded = base64.trim();
+    let encoded = encoded.strip_prefix(kind.data_url).unwrap_or(encoded);
+    if encoded.len() > kind.encoded_limit {
+        return Err(kind.too_large);
     }
-    if !png.starts_with(&PNG_SIGNATURE) {
-        return Err(PlanError::NotPngImage);
+    let bytes = STANDARD.decode(encoded).map_err(|_| kind.wrong_content)?;
+    if bytes.len() > kind.limit {
+        return Err(kind.too_large);
     }
-    Ok(png)
+    if !bytes.starts_with(kind.signature) {
+        return Err(kind.wrong_content);
+    }
+    Ok(bytes)
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -404,6 +456,62 @@ mod tests {
         let path = dir.path().join("plan.png");
         let oversized = "A".repeat(ENCODED_IMAGE_LIMIT + 4);
         assert_eq!(save_image(&path, &oversized), Err(PlanError::ImageTooLarge));
+        assert!(file_names(dir.path()).is_empty());
+    }
+
+    const ZIP: [u8; 8] = [b'P', b'K', 0x03, 0x04, 0, 0, 0, 0];
+
+    #[test]
+    fn a_zip_is_written_whole_to_a_zip_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Plans.ZIP");
+        fs::write(&path, "an older archive").unwrap();
+        save_zip(&path, &STANDARD.encode(ZIP)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), ZIP);
+        let from_data_url = dir.path().join("plans-2.zip");
+        let data_url = format!("{ZIP_DATA_URL}{}", STANDARD.encode(ZIP));
+        save_zip(&from_data_url, &data_url).unwrap();
+        assert_eq!(fs::read(&from_data_url).unwrap(), ZIP);
+        assert_eq!(
+            file_names(dir.path()),
+            BTreeSet::from(["Plans.ZIP".to_owned(), "plans-2.zip".to_owned()])
+        );
+    }
+
+    #[test]
+    fn archives_go_only_to_absolute_zip_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let encoded = STANDARD.encode(ZIP);
+        for path in [
+            dir.path().join("plans.png"),
+            dir.path().join("plans"),
+            dir.path().join("plans.zip.txt"),
+            PathBuf::from("plans.zip"),
+        ] {
+            assert_eq!(save_zip(&path, &encoded), Err(PlanError::NotZipPath));
+        }
+        assert!(file_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn archives_that_are_not_zip_files_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plans.zip");
+        let png = STANDARD.encode(PNG);
+        assert_eq!(save_zip(&path, &png), Err(PlanError::NotZipArchive));
+        assert_eq!(
+            save_zip(&path, "not base64 at all!"),
+            Err(PlanError::NotZipArchive)
+        );
+        assert!(file_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn archives_over_two_hundred_megabytes_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plans.zip");
+        let oversized = "A".repeat(ENCODED_ARCHIVE_LIMIT + 4);
+        assert_eq!(save_zip(&path, &oversized), Err(PlanError::ArchiveTooLarge));
         assert!(file_names(dir.path()).is_empty());
     }
 }

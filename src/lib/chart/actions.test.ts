@@ -299,19 +299,34 @@ describe("selection actions", () => {
   });
 });
 
-describe("mirror copies", () => {
-  it("adds a top-to-bottom mirror of the selection on the other half of the map and selects it", async () => {
+describe("flipping the selection", () => {
+  it("moves the selection to the other half of the map in place and keeps it selected", async () => {
     const { store, actions, effects } = await bench();
+    const countBefore = store.elements.length;
     store.setUi({ selection: ["s1", "r1"] });
-    expect(actions.mirrorSelection("topBottom")).toBe(true);
-    const copies = store.selected;
-    const [ship] = shipsOf(copies);
-    const copy = copies.find((element): element is RouteElement => element.kind === "route");
-    expect(copies.map((element) => element.id)).not.toContain("s1");
-    expect(ship).toMatchObject({ x: 10, y: 30, heading: 180 });
-    expect(copy).toMatchObject({ points: [[10, 30], [15, 25]], shipId: ship?.id });
-    expect(store.elementById("s1")).toMatchObject({ x: 10, y: 10 });
-    expect(effects.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Mirrored copy added" }));
+    expect(actions.flipSelection("topBottom")).toBe(true);
+    expect(store.elements).toHaveLength(countBefore);
+    expect(store.ui.selection).toEqual(["s1", "r1"]);
+    const [ship] = shipsOf(store.selected);
+    const route = store.selected.find((element): element is RouteElement => element.kind === "route");
+    expect(ship).toMatchObject({ id: "s1", x: 10, y: 30, heading: 180 });
+    expect(route).toMatchObject({ points: [[10, 30], [15, 25]], shipId: "s1" });
+    expect(effects.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Flipped vertically" }));
+  });
+
+  it("titles a horizontal flip", async () => {
+    const { store, actions, effects } = await bench();
+    store.setUi({ selection: ["s1"] });
+    actions.flipSelection("leftRight");
+    expect(effects.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Flipped horizontally" }));
+  });
+
+  it("restores the original on undo", async () => {
+    const { store, actions } = await bench();
+    store.setUi({ selection: ["s1"] });
+    actions.flipSelection("topBottom");
+    store.undo();
+    expect(store.elementById("s1")).toMatchObject({ x: 10, y: 10, heading: 0 });
   });
 
   it("turns a ship heading down and right into one heading up and right", async () => {
@@ -324,17 +339,16 @@ describe("mirror copies", () => {
       },
     });
     store.setUi({ selection: ["s1"] });
-    actions.mirrorSelection("topBottom");
+    actions.flipSelection("topBottom");
     expect(shipsOf(store.selected)[0]).toMatchObject({ x: 6, y: 32, heading: 45 });
-    store.setUi({ selection: ["s1"] });
-    actions.mirrorSelection("leftRight");
-    expect(shipsOf(store.selected)[0]).toMatchObject({ x: 34, y: 8, heading: 225 });
+    actions.flipSelection("leftRight");
+    expect(shipsOf(store.selected)[0]).toMatchObject({ x: 34, y: 32, heading: 315 });
   });
 
   it("does nothing with an empty selection", async () => {
     const { store, actions } = await bench();
     store.setUi({ selection: [] });
-    expect(actions.mirrorSelection("leftRight")).toBe(false);
+    expect(actions.flipSelection("leftRight")).toBe(false);
   });
 });
 

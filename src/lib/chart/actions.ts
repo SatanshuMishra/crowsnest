@@ -256,17 +256,14 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
     return true;
   }
 
-  function mirrorSelection(flip: MirrorFlip): boolean {
-    const list = store.selected;
+  function flipSelection(flip: MirrorFlip): boolean {
+    const ids = store.selected.map((element) => element.id);
     const span = store.currentMap?.imageKm;
-    if (!list.length || !span) return false;
-    store.addElements(
-      cloneElements(list).map((element) => mirrored(element, flip, span)),
-      { select: true },
-    );
+    if (!ids.length || !span) return false;
+    store.updateElements(ids, (element) => mirrored(element, flip, span));
     effects.toast({
-      title: "Mirrored copy added",
-      body: flip === "topBottom" ? "It sits on the other half of the map, top to bottom." : "It sits on the other half of the map, left to right.",
+      title: flip === "topBottom" ? "Flipped vertically" : "Flipped horizontally",
+      body: "The selection moved to the other half of the map.",
       action: undoAction,
     });
     return true;
@@ -670,7 +667,7 @@ export function createChartActions(store: ChartStore, effects: ActionEffects = B
     selectAll,
     nudge,
     rotateSelection,
-    mirrorSelection,
+    flipSelection,
     sizeAllShips,
     patchShips,
     toggleRing,
@@ -713,7 +710,7 @@ export const {
   selectAll,
   nudge,
   rotateSelection,
-  mirrorSelection,
+  flipSelection,
   sizeAllShips,
   patchShips,
   toggleRing,

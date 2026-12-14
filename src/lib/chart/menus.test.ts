@@ -139,13 +139,23 @@ describe("the board menu", () => {
     const { store, menus } = await bench([ship("s1")]);
     const empty = menus.menuFor(at(null));
     expect(empty.title).toBe("");
-    expect(labels(empty.items)).toEqual(["Add ship", "Marker", "Draw", "Page", "Discuss", "View", "Ruler", "Select all"]);
+    expect(labels(empty.items)).toEqual(["Add ship", "Marker", "Draw", "Page", "Ink", "View", "Ruler", "Select all"]);
 
     store.setUi({ clipboard: [ship("s1")] });
     const paste = item(menus.menuFor(at(null)).items, "Paste here");
     paste.run?.();
     const pasted = store.selected[0];
     expect(pasted).toMatchObject({ kind: "ship", x: 12, y: 14 });
+  });
+
+  it("opens the Ink ring on the pen and the eraser", async () => {
+    const { store, menus } = await bench([ship("s1")]);
+    const ring = item(menus.menuFor(at(null)).items, "Ink").children;
+    expect(labels(ring ?? []).slice(0, 3)).toEqual(["Ink pen", "Eraser", "Laser"]);
+    item(ring, "Ink pen").run?.();
+    expect(store.ui.tool).toBe("ink");
+    item(ring, "Eraser").run?.();
+    expect(store.ui.tool).toBe("eraser");
   });
 
   it("arms a ship of the chosen class and side from Add ship", async () => {
@@ -202,12 +212,14 @@ describe("the board menu", () => {
 });
 
 describe("the present menu", () => {
-  it("replaces every other menu with six presenting wedges, whatever is under the pointer", async () => {
+  it("replaces every other menu with seven presenting wedges, whatever is under the pointer", async () => {
     const { store, menus } = await bench([ship("s1")]);
     store.setUi({ present: true });
     const menu = menus.menuFor(at("s1"));
     expect(menu.title).toBe("Present");
-    expect(labels(menu.items)).toEqual(["Laser", "Next", "Ink", "Exit", "Clear ink", "Previous"]);
+    expect(labels(menu.items)).toEqual(["Laser", "Next", "Ink pen", "Exit", "Clear ink", "Eraser", "Previous"]);
+    item(menu.items, "Eraser").run?.();
+    expect(store.ui.tool).toBe("eraser");
     item(menu.items, "Next").run?.();
     expect(store.ui.pageId).toBe("p2");
     item(menu.items, "Exit").run?.();
@@ -386,17 +398,17 @@ describe("the multi-selection menu", () => {
     expect(labels(menus.menuFor(at("a1")).items)).toEqual(["Colour", "Delete", "Edit", "Deselect"]);
   });
 
-  it("edits the selection from one ring: duplicate, mirror both ways and copy", async () => {
+  it("edits the selection from one ring: duplicate, flip both ways and copy", async () => {
     const { store, menus, actions } = await bench([ship("s1"), ship("s2")]);
     store.setUi({ selection: ["s1", "s2"] });
     const edit = item(menus.menuFor(at("s1")).items, "Edit");
     expect(edit.children?.length).toBeLessThanOrEqual(MAX_ITEMS);
-    const mirror = vi.spyOn(actions, "mirrorSelection").mockImplementation(() => true);
-    item(edit.children, "Mirror top–bottom").run?.();
-    expect(mirror).toHaveBeenLastCalledWith("topBottom");
-    item(edit.children, "Mirror left–right").run?.();
-    expect(mirror).toHaveBeenLastCalledWith("leftRight");
-    mirror.mockRestore();
+    const flip = vi.spyOn(actions, "flipSelection").mockImplementation(() => true);
+    item(edit.children, "Flip vertically").run?.();
+    expect(flip).toHaveBeenLastCalledWith("topBottom");
+    item(edit.children, "Flip horizontally").run?.();
+    expect(flip).toHaveBeenLastCalledWith("leftRight");
+    flip.mockRestore();
     item(edit.children, "Copy").run?.();
     expect(store.ui.clipboard).toHaveLength(2);
     store.setUi({ selection: ["s1", "s2"] });

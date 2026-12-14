@@ -3,7 +3,7 @@
     copySelection,
     deleteSelection,
     duplicateSelection,
-    mirrorSelection,
+    flipSelection,
     patchShips,
     rotateSelection,
     toggleRing,
@@ -86,11 +86,11 @@
         </div>
       {/snippet}
     </InspectorField>
-    <InspectorField label="Mirror copy" note="The copy lands on the other half of the map.">
+    <InspectorField label="Flip across the map" note="Moves the selection to the other half of the map.">
       {#snippet children(field)}
         <div class="actions-row" role="group" aria-labelledby={field.label} aria-describedby={field.described}>
-          <Button size="sm" onclick={() => mirrorSelection("topBottom")}>Top to bottom</Button>
-          <Button size="sm" onclick={() => mirrorSelection("leftRight")}>Left to right</Button>
+          <Button size="sm" onclick={() => flipSelection("topBottom")}>Flip vertically</Button>
+          <Button size="sm" onclick={() => flipSelection("leftRight")}>Flip horizontally</Button>
         </div>
       {/snippet}
     </InspectorField>

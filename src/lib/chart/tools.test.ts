@@ -246,6 +246,28 @@ describe("select tool", () => {
     expect(new Set(store.ui.selection)).toEqual(new Set(["s1", "r1", "t1"]));
   });
 
+  it("box-selects a ship that sits outside the map square from a marquee that starts off the map", async () => {
+    const { store, tools } = await bench();
+    store.addElements([shipAt("out", -3, 20)]);
+    drag(tools, at(-6, 17), at(5, 24));
+    expect(store.ui.selection).toEqual(["out"]);
+  });
+
+  it("draws the marquee box beyond the map square", async () => {
+    const { tools } = await bench();
+    tools.press(at(-6, 17));
+    tools.move(at(45, 50));
+    expect(tools.draft.marquee).toEqual({ x: -6, y: 17, w: 51, h: 33 });
+  });
+
+  it("keeps the marquee inside the map selecting as before", async () => {
+    const { store, tools } = await bench();
+    store.addElements([shipAt("out", -3, 20)]);
+    drag(tools, at(8, 7), at(32, 32));
+    expect(new Set(store.ui.selection)).not.toContain("out");
+    expect(new Set(store.ui.selection)).toContain("s1");
+  });
+
   it("clears the selection on a click in open water unless Shift is held", async () => {
     const { store, tools } = await bench();
     store.setUi({ selection: ["s1"] });

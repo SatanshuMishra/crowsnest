@@ -3,12 +3,14 @@ import {
   drawingHeading,
   fleetMeta,
   headingFrom,
+  inListOrder,
   isClock,
   layoutTier,
   libraryView,
   niceScale,
   pageSummary,
   panelsForTier,
+  pickedRange,
   placeMenu,
   planDrop,
   plansOnMap,
@@ -21,6 +23,7 @@ import {
   selectionSummary,
   shiftedBefore,
   shipHeading,
+  toggledPick,
   topLevelView,
   zoomPercent,
 } from "./panels";
@@ -373,6 +376,28 @@ describe("library view", () => {
     expect(shiftedBefore(["a", "b", "c"], "a", 1)).toBe("c");
     expect(shiftedBefore(["a", "b", "c"], "a", -1)).toBeUndefined();
     expect(shiftedBefore(["a", "b", "c"], "c", 1)).toBeUndefined();
+  });
+});
+
+describe("picking several plans", () => {
+  it("starts a pick from the open plan, then adds and drops plans one at a time", () => {
+    expect(toggledPick([], "b", "a")).toEqual(["a", "b"]);
+    expect(toggledPick([], "b", null)).toEqual(["b"]);
+    expect(toggledPick(["a", "b"], "c", "a")).toEqual(["a", "b", "c"]);
+    expect(toggledPick(["a", "b"], "a", "a")).toEqual(["b"]);
+  });
+
+  it("picks every plan between the anchor and the clicked plan, in either direction", () => {
+    const order = ["a", "b", "c", "d"];
+    expect(pickedRange(order, "b", "d")).toEqual(["b", "c", "d"]);
+    expect(pickedRange(order, "d", "b")).toEqual(["b", "c", "d"]);
+    expect(pickedRange(order, null, "c")).toEqual(["c"]);
+    expect(pickedRange(order, "z", "c")).toEqual(["c"]);
+    expect(pickedRange(order, "a", "z")).toEqual([]);
+  });
+
+  it("exports picked plans in the order the list shows them", () => {
+    expect(inListOrder(["a", "b", "c"], ["c", "x", "a"])).toEqual(["a", "c", "x"]);
   });
 });
 

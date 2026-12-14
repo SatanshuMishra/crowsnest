@@ -235,11 +235,11 @@ export function createMenus({ store, actions, board, overlays: bus }: MenuDeps) 
     ];
   }
 
-  function discussRing(): RadialItem[] {
+  function inkRing(): RadialItem[] {
     return [
-      tool("Laser", "laser", "laser"),
-      tool("Ink", "ink", "ink"),
+      tool("Ink pen", "ink", "ink"),
       tool("Eraser", "eraser", "eraser"),
+      tool("Laser", "laser", "laser"),
       toggle("Show ink", "eye", "ink"),
       { label: "Clear ink", icon: "trash", run: () => actions.clearPage("ink") },
     ];
@@ -297,10 +297,10 @@ export function createMenus({ store, actions, board, overlays: bus }: MenuDeps) 
       },
       { label: "Page", icon: "page", children: pageRing() },
       {
-        label: "Discuss",
-        icon: "laser",
+        label: "Ink",
+        icon: "ink",
         get children() {
-          return discussRing();
+          return inkRing();
         },
       },
       {
@@ -321,9 +321,10 @@ export function createMenus({ store, actions, board, overlays: bus }: MenuDeps) 
     return [
       tool("Laser", "laser", "laser"),
       { label: "Next", icon: "chevron", run: () => actions.gotoPage(1) },
-      tool("Ink", "ink", "ink"),
+      tool("Ink pen", "ink", "ink"),
       { label: "Exit", icon: "close", run: () => store.setUi({ present: false }) },
       { label: "Clear ink", icon: "trash", run: () => actions.clearPage("ink") },
+      tool("Eraser", "eraser", "eraser"),
       { label: "Previous", icon: "back", run: () => actions.gotoPage(-1) },
     ];
   }
@@ -570,8 +571,8 @@ export function createMenus({ store, actions, board, overlays: bus }: MenuDeps) 
   function editRing(): RadialItem[] {
     return [
       { label: "Duplicate", icon: "copy", run: () => actions.duplicateSelection() },
-      { label: "Mirror top–bottom", icon: "mirror", run: () => actions.mirrorSelection("topBottom") },
-      { label: "Mirror left–right", icon: "mirror", run: () => actions.mirrorSelection("leftRight") },
+      { label: "Flip vertically", icon: "mirror", run: () => actions.flipSelection("topBottom") },
+      { label: "Flip horizontally", icon: "mirror", run: () => actions.flipSelection("leftRight") },
       { label: "Copy", icon: "page", run: () => actions.copySelection() },
     ];
   }

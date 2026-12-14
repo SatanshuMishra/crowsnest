@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { copyPageImage, savePageImage } from "../../lib/chart/image";
   import { overlays } from "../../lib/chart/overlays.svelte";
-  import { importPayload, readShareCode, shareCode, ShareCodeError } from "../../lib/chart/share";
+  import { importPayload, readShareCodes, ShareCodeError, shareCodes } from "../../lib/chart/share";
   import { chart } from "../../lib/chart/store.svelte";
   import { toasts } from "../../lib/toast.svelte";
   import Button from "../ui/Button.svelte";
@@ -23,6 +23,9 @@
 
   const open = $derived(overlays.sheet === "share");
   const plan = $derived(chart.plan);
+  const exporting = $derived(overlays.exportPlanIds.filter((planId) => chart.library.plans[planId] !== undefined));
+  const several = $derived(overlays.exportPlanIds.length > 0);
+  const planCount = (count: number): string => `${count} ${count === 1 ? "plan" : "plans"}`;
   const pageCount = (count: number): string => `${count} ${count === 1 ? "page" : "pages"}`;
   const reason = (error: unknown): string => (error instanceof Error && error.message ? error.message : String(error));
 
@@ -37,14 +40,15 @@
   });
 
   $effect(() => {
-    if (!open || !plan) return;
+    if (!open || (several ? exporting.length === 0 : !plan)) return;
     const library = chart.library;
-    const planId = plan.id;
+    const planIds = several ? exporting : plan ? [plan.id] : [];
     const withInk = ink;
     let stale = false;
     code = null;
     codeFailed = false;
-    shareCode(library, planId, { ink: withInk }).then(
+    const making = shareCodes(library, planIds, { ink: withInk });
+    making.then(
       (made) => {
         if (!stale) code = made;
       },
@@ -59,6 +63,7 @@
 
   function close(): void {
     overlays.sheet = null;
+    overlays.exportPlanIds = [];
   }
 
   async function run(kind: Exclude<Busy, null>, work: () => Promise<void>): Promise<void> {
@@ -102,7 +107,11 @@
     void run("copy-code", async () => {
       try {
         await navigator.clipboard.writeText(text);
-        toasts.show({ title: "Code copied", body: "Send it to your team. It holds every page." });
+        toasts.show(
+          several
+            ? { title: "Codes copied", body: `Send them to your team. They hold ${planCount(exporting.length)}, every page of each.` }
+            : { title: "Code copied", body: "Send it to your team. It holds every page." },
+        );
       } catch (error) {
         failed(error, copyCode);
       }
@@ -113,13 +122,18 @@
     void run("open-code", async () => {
       importError = null;
       try {
-        const payload = await readShareCode(pasted);
-        importPayload(payload);
+        const payloads = await readShareCodes(pasted);
+        [...payloads].reverse().forEach((payload) => importPayload(payload));
         close();
-        toasts.show({
-          title: `${payload.plan.name || "Imported plan"} opened`,
-          body: `${pageCount(payload.pages.length)}, added to the top of the group.`,
-        });
+        const first = payloads[0];
+        toasts.show(
+          payloads.length === 1 && first
+            ? {
+                title: `${first.plan.name || "Imported plan"} opened`,
+                body: `${pageCount(first.pages.length)}, added to the top of the group.`,
+              }
+            : { title: `${planCount(payloads.length)} opened`, body: "Added to the top of the group, in the order of the codes." },
+        );
       } catch (error) {
         importError = error instanceof ShareCodeError ? error.message : OPEN_FAILED;
       }
@@ -128,9 +142,36 @@
 </script>
 
 {#if open}
-  <ChartDialog title={plan ? `Share ${plan.name}` : "Open a plan"} width="34rem" onclose={close}>
+  <ChartDialog
+    title={several ? `Export ${planCount(exporting.length)}` : plan ? `Share ${plan.name}` : "Open a plan"}
+    width="34rem"
+    onclose={close}
+  >
     <div class="body">
-      {#if plan}
+      {#if several}
+        <section aria-labelledby="{id}-codes">
+          <h3 id="{id}-codes">{planCount(exporting.length)} as codes</h3>
+          <p class="muted">One code per line. Paste them all into Open a plan, in Crowsnest 1.9.0 or later, to get every plan back.</p>
+          <textarea
+            class="code"
+            readonly
+            rows="4"
+            aria-label="Plan codes"
+            value={exporting.length === 0
+              ? "Those plans no longer exist."
+              : (code ?? (codeFailed ? "The codes could not be made." : "Making the codes…"))}
+          ></textarea>
+          <div class="actions">
+            <Button size="sm" busy={busy === "copy-code"} disabled={!code} onclick={copyCode}>
+              <ChartIcon name="copy" size={16} />Copy codes
+            </Button>
+            {#if code}
+              <span class="muted num">{code.length.toLocaleString()} characters</span>
+            {/if}
+            <label class="check"><input type="checkbox" bind:checked={ink} /> Include ink</label>
+          </div>
+        </section>
+      {:else if plan}
         <section aria-labelledby="{id}-image">
           <h3 id="{id}-image">This page as an image</h3>
           <p class="muted">A 1600 pixel picture of the map with the plan, for Discord or a clan chat.</p>
@@ -170,7 +211,7 @@
           class="code"
           rows="2"
           bind:value={pasted}
-          placeholder="Paste a code that starts with CRN1."
+          placeholder="Paste one or more codes that start with CRN1."
           aria-label="Plan code to open"
           aria-invalid={importError !== null}
           aria-describedby={importError ? `${id}-error` : undefined}

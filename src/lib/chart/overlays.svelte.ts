@@ -12,6 +12,7 @@ class ChartOverlays {
   mapPicker = $state.raw<MapPickerRequest | null>(null);
   label = $state.raw<LabelRequest | null>(null);
   sheet = $state<ChartSheet | null>(null);
+  exportPlanIds = $state.raw<readonly string[]>([]);
 
   get anyOpen(): boolean {
     return (
@@ -46,7 +47,13 @@ class ChartOverlays {
   }
 
   openSheet(sheet: ChartSheet): void {
+    this.exportPlanIds = [];
     this.sheet = sheet;
+  }
+
+  exportPlans(planIds: readonly string[]): void {
+    this.exportPlanIds = planIds;
+    this.sheet = "share";
   }
 
   closeAll(): void {

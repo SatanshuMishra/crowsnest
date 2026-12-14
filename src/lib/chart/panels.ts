@@ -377,6 +377,24 @@ export function shiftedBefore(planIds: readonly string[], planId: string, delta:
   return rest[next] ?? null;
 }
 
+export function toggledPick(picked: readonly string[], planId: string, seed: string | null): string[] {
+  const base = picked.length || seed === null ? [...picked] : [seed];
+  return base.includes(planId) ? base.filter((id) => id !== planId) : [...base, planId];
+}
+
+export function pickedRange(order: readonly string[], from: string | null, to: string): string[] {
+  const start = from === null ? -1 : order.indexOf(from);
+  const end = order.indexOf(to);
+  if (end < 0) return [];
+  if (start < 0) return [to];
+  return order.slice(Math.min(start, end), Math.max(start, end) + 1);
+}
+
+export function inListOrder(order: readonly string[], picked: readonly string[]): string[] {
+  const listed = order.filter((id) => picked.includes(id));
+  return [...listed, ...picked.filter((id) => !order.includes(id))];
+}
+
 export interface Rect {
   left: number;
   top: number;

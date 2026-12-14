@@ -374,6 +374,33 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 15,
+    appVersion: "1.10.0",
+    appearanceSteps: false,
+    highlights: [
+      {
+        title: "Export pictures",
+        body: "Pick several plans, right-click and export a picture of every page, as a ZIP or as one picture on the clipboard.",
+        hero: { kind: "glyphs", icons: ["download"] },
+        wash: "amber",
+      },
+    ],
+    notes: [
+      {
+        title: "Export pictures",
+        body: "Export several plans from the plan list to save a ZIP with a PNG of every page, or copy every page as one picture for a clan chat.",
+      },
+      {
+        title: "Clearer picks",
+        body: "Picked plans in the plan list now stand out in a solid fill, so they no longer look like the row under the pointer.",
+      },
+      {
+        title: "Open a code",
+        body: "Open a code at the bottom of the plan list is where codes are pasted now, so sharing a plan shows only its picture and its code.",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;

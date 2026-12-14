@@ -1,6 +1,14 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { copyPageImage, savePageImage } from "../../lib/chart/image";
+  import {
+    copyPageImage,
+    copyPlansImage,
+    MAX_SHEET_PAGES,
+    planPages,
+    savePageImage,
+    savePlansZip,
+    TOO_MANY_PAGES_MESSAGE,
+  } from "../../lib/chart/image";
   import { overlays } from "../../lib/chart/overlays.svelte";
   import { importPayload, readShareCodes, ShareCodeError, shareCodes } from "../../lib/chart/share";
   import { chart } from "../../lib/chart/store.svelte";
@@ -21,10 +29,14 @@
   let importError = $state<string | null>(null);
   let busy = $state<Busy>(null);
 
-  const open = $derived(overlays.sheet === "share");
+  const open = $derived(overlays.sheet === "share" || overlays.sheet === "open");
+  const opening = $derived(overlays.sheet === "open");
   const plan = $derived(chart.plan);
   const exporting = $derived(overlays.exportPlanIds.filter((planId) => chart.library.plans[planId] !== undefined));
   const several = $derived(overlays.exportPlanIds.length > 0);
+  const exportedPages = $derived(several ? planPages(chart.library, exporting).length : 0);
+  const tooManyToCopy = $derived(exportedPages > MAX_SHEET_PAGES);
+  const showOpen = $derived(opening || (!several && !plan));
   const planCount = (count: number): string => `${count} ${count === 1 ? "plan" : "plans"}`;
   const pageCount = (count: number): string => `${count} ${count === 1 ? "page" : "pages"}`;
   const reason = (error: unknown): string => (error instanceof Error && error.message ? error.message : String(error));
@@ -40,7 +52,7 @@
   });
 
   $effect(() => {
-    if (!open || (several ? exporting.length === 0 : !plan)) return;
+    if (!open || opening || (several ? exporting.length === 0 : !plan)) return;
     const library = chart.library;
     const planIds = several ? exporting : plan ? [plan.id] : [];
     const withInk = ink;
@@ -101,6 +113,35 @@
     });
   }
 
+  function copyPictures(): void {
+    const planIds = exporting;
+    void run("copy-image", async () => {
+      try {
+        const count = await copyPlansImage(planIds, { includeInk: ink });
+        toasts.show({
+          title: "Picture copied",
+          body: `${pageCount(count)} from ${planCount(planIds.length)} in one picture. Paste it into Discord or any chat.`,
+        });
+      } catch (error) {
+        failed(error, copyPictures);
+      }
+    });
+  }
+
+  function savePictures(): void {
+    const planIds = exporting;
+    void run("save-image", async () => {
+      try {
+        const count = await savePlansZip(planIds, { includeInk: ink });
+        if (count !== null) {
+          toasts.show({ title: "Pictures saved", body: `A ZIP with a PNG for each of the ${pageCount(count)}.` });
+        }
+      } catch (error) {
+        failed(error, savePictures);
+      }
+    });
+  }
+
   function copyCode(): void {
     const text = code;
     if (!text) return;
@@ -143,12 +184,31 @@
 
 {#if open}
   <ChartDialog
-    title={several ? `Export ${planCount(exporting.length)}` : plan ? `Share ${plan.name}` : "Open a plan"}
+    title={opening ? "Open a plan" : several ? `Export ${planCount(exporting.length)}` : plan ? `Share ${plan.name}` : "Open a plan"}
     width="34rem"
     onclose={close}
   >
     <div class="body">
-      {#if several}
+      {#if !opening && several}
+        <section aria-labelledby="{id}-pictures">
+          <h3 id="{id}-pictures">Every page as pictures</h3>
+          <p class="muted">
+            {pageCount(exportedPages)} across {planCount(exporting.length)}. Save a ZIP with a 1600 pixel PNG of each page,
+            or copy them all as one picture for Discord or a clan chat.
+          </p>
+          {#if tooManyToCopy}
+            <p class="muted">{TOO_MANY_PAGES_MESSAGE}</p>
+          {/if}
+          <div class="actions">
+            <Button size="sm" busy={busy === "copy-image"} disabled={exportedPages === 0 || tooManyToCopy} onclick={copyPictures}>
+              <ChartIcon name="image" size={16} />Copy picture
+            </Button>
+            <Button size="sm" busy={busy === "save-image"} disabled={exportedPages === 0} onclick={savePictures}>
+              <ChartIcon name="download" size={16} />Save ZIP
+            </Button>
+            <label class="check"><input type="checkbox" bind:checked={ink} /> Include ink</label>
+          </div>
+        </section>
         <section aria-labelledby="{id}-codes">
           <h3 id="{id}-codes">{planCount(exporting.length)} as codes</h3>
           <p class="muted">One code per line. Paste them all into Open a plan, in Crowsnest 1.9.0 or later, to get every plan back.</p>
@@ -168,10 +228,9 @@
             {#if code}
               <span class="muted num">{code.length.toLocaleString()} characters</span>
             {/if}
-            <label class="check"><input type="checkbox" bind:checked={ink} /> Include ink</label>
           </div>
         </section>
-      {:else if plan}
+      {:else if !opening && plan}
         <section aria-labelledby="{id}-image">
           <h3 id="{id}-image">This page as an image</h3>
           <p class="muted">A 1600 pixel picture of the map with the plan, for Discord or a clan chat.</p>
@@ -205,28 +264,30 @@
           </div>
         </section>
       {/if}
-      <section aria-labelledby="{id}-open">
-        <h3 id="{id}-open">Open a plan from a code</h3>
-        <textarea
-          class="code"
-          rows="2"
-          bind:value={pasted}
-          placeholder="Paste one or more codes that start with CRN1."
-          aria-label="Plan code to open"
-          aria-invalid={importError !== null}
-          aria-describedby={importError ? `${id}-error` : undefined}
-        ></textarea>
-        {#if importError}
-          <p class="inline-error" id="{id}-error" role="alert">
-            <ChartIcon name="attention" size={14} />{importError}
-          </p>
-        {/if}
-        <div class="actions">
-          <Button variant="primary" size="sm" busy={busy === "open-code"} onclick={openCode}>
-            Open plan
-          </Button>
-        </div>
-      </section>
+      {#if showOpen}
+        <section aria-labelledby="{id}-open">
+          <h3 id="{id}-open">Open a plan from a code</h3>
+          <textarea
+            class="code"
+            rows="2"
+            bind:value={pasted}
+            placeholder="Paste one or more codes that start with CRN1."
+            aria-label="Plan code to open"
+            aria-invalid={importError !== null}
+            aria-describedby={importError ? `${id}-error` : undefined}
+          ></textarea>
+          {#if importError}
+            <p class="inline-error" id="{id}-error" role="alert">
+              <ChartIcon name="attention" size={14} />{importError}
+            </p>
+          {/if}
+          <div class="actions">
+            <Button variant="primary" size="sm" busy={busy === "open-code"} onclick={openCode}>
+              Open plan
+            </Button>
+          </div>
+        </section>
+      {/if}
     </div>
   </ChartDialog>
 {/if}

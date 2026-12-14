@@ -5,7 +5,8 @@ import { board } from "./board.svelte";
 import type { ChartMode } from "./catalog.svelte";
 import { MAP_LAYERS, mapImage } from "./map-art";
 import { chart } from "./store.svelte";
-import type { ChartMap, Page } from "./types";
+import type { ChartMap, Library, Page, Point } from "./types";
+import { storedZip, uniqueNames } from "./zip";
 
 export const EXPORT_SIZE = 1600;
 export const EXPORT_BOARD_PX = 800;
@@ -14,6 +15,11 @@ export const MUTED_MAP_FILTER = "saturate(0.42) brightness(0.92)";
 export const LEFT_OUT_LAYERS: readonly string[] = ["map", "onion", "selection", "draft", "laser"];
 export const INK_LAYER = "ink";
 export const NO_PAGE_MESSAGE = "Open a plan to make a picture of its page.";
+export const SHEET_TILE = 800;
+export const SHEET_GAP = 16;
+export const MAX_SHEET_PAGES = 36;
+export const TOO_MANY_PAGES_MESSAGE = `One picture holds at most ${MAX_SHEET_PAGES} pages. Save a ZIP instead, or pick fewer plans.`;
+export const NO_PLANS_MESSAGE = "Those plans no longer exist.";
 
 const BASE64_CHUNK = 0x8000;
 const FILE_NAME_FORBIDDEN = new Set(["/", ":", "*", "?", '"', "<", ">", "|", String.fromCharCode(92)]);
@@ -183,4 +189,112 @@ export async function savePageImage(options: ImageOptions = {}): Promise<boolean
   const png = await renderPagePng(options);
   await chartApi.saveImage(path, base64FromBytes(new Uint8Array(await png.arrayBuffer())));
   return true;
+}
+
+export interface PlanPage {
+  planId: string;
+  pageId: string;
+  fileName: string;
+}
+
+export function planPages(library: Library, planIds: readonly string[]): PlanPage[] {
+  const pages = planIds.flatMap((planId) => {
+    const plan = library.plans[planId];
+    if (!plan) return [];
+    return plan.pageIds.flatMap((pageId, index) => {
+      const page = library.pages[pageId];
+      return page ? [{ planId, pageId, fileName: imageFileName(plan.name, `${index + 1} ${page.name}`) }] : [];
+    });
+  });
+  const names = uniqueNames(pages.map((page) => page.fileName));
+  return pages.map((page, index) => ({ ...page, fileName: names[index] ?? page.fileName }));
+}
+
+export interface SheetLayout {
+  width: number;
+  height: number;
+  spots: Point[];
+}
+
+export function sheetLayout(count: number, tile: number = SHEET_TILE, gap: number = SHEET_GAP): SheetLayout {
+  const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
+  const rows = Math.max(1, Math.ceil(count / columns));
+  const tileHeight = tile + FOOTER_HEIGHT;
+  return {
+    width: columns * tile + (columns + 1) * gap,
+    height: rows * tileHeight + (rows + 1) * gap,
+    spots: Array.from({ length: count }, (_, index): Point => [
+      gap + (index % columns) * (tile + gap),
+      gap + Math.floor(index / columns) * (tileHeight + gap),
+    ]),
+  };
+}
+
+export function zipFileName(planCount: number): string {
+  return `Crowsnest - ${planCount} ${planCount === 1 ? "plan" : "plans"}.zip`;
+}
+
+async function renderEachPage(pages: readonly PlanPage[], options: ImageOptions): Promise<Blob[]> {
+  const { planId, pageId, selection } = chart.ui;
+  const pngs: Blob[] = [];
+  try {
+    for (const page of pages) {
+      chart.openPlan(page.planId, page.pageId);
+      pngs.push(await renderPagePng(options));
+    }
+  } finally {
+    chart.setUi({ planId, pageId, selection });
+  }
+  return pngs;
+}
+
+function pagesOf(planIds: readonly string[]): PlanPage[] {
+  const pages = planPages(chart.library, planIds);
+  if (!pages.length) throw new Error(NO_PLANS_MESSAGE);
+  return pages;
+}
+
+async function renderSheet(pages: readonly PlanPage[], options: ImageOptions): Promise<Blob> {
+  const tiles = await renderEachPage(pages, { ...options, size: SHEET_TILE });
+  const layout = sheetLayout(tiles.length);
+  const canvas = document.createElement("canvas");
+  canvas.width = layout.width;
+  canvas.height = layout.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("The picture could not be made.");
+  context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--board-bg").trim() || "#0e0f10";
+  context.fillRect(0, 0, layout.width, layout.height);
+  const bitmaps = await Promise.all(tiles.map((tile) => createImageBitmap(tile)));
+  bitmaps.forEach((bitmap, index) => {
+    const [x, y] = layout.spots[index] ?? [0, 0];
+    context.drawImage(bitmap, x, y);
+    bitmap.close();
+  });
+  return canvasBlob(canvas);
+}
+
+export async function copyPlansImage(planIds: readonly string[], options: ImageOptions = {}): Promise<number> {
+  const pages = pagesOf(planIds);
+  if (pages.length > MAX_SHEET_PAGES) throw new Error(TOO_MANY_PAGES_MESSAGE);
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": renderSheet(pages, options) })]);
+  return pages.length;
+}
+
+export async function savePlansZip(planIds: readonly string[], options: ImageOptions = {}): Promise<number | null> {
+  const pages = pagesOf(planIds);
+  const path = await save({
+    title: "Save pictures",
+    defaultPath: zipFileName(planIds.length),
+    filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+  });
+  if (!path) return null;
+  const pngs = await renderEachPage(pages, options);
+  const entries = await Promise.all(
+    pngs.map(async (png, index) => ({
+      name: pages[index]?.fileName ?? `${index + 1}.png`,
+      bytes: new Uint8Array(await png.arrayBuffer()),
+    })),
+  );
+  await chartApi.saveZip(path, base64FromBytes(storedZip(entries)));
+  return pages.length;
 }

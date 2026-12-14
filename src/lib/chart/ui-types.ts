@@ -121,4 +121,4 @@ export interface LabelRequest {
   at: Point;
 }
 
-export type ChartSheet = "share" | "shortcuts";
+export type ChartSheet = "share" | "open" | "shortcuts";

@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { base64FromBytes, exportCaption, imageFileName, leftOutSelector } from "./image";
+import {
+  base64FromBytes,
+  exportCaption,
+  FOOTER_HEIGHT,
+  imageFileName,
+  leftOutSelector,
+  planPages,
+  SHEET_GAP,
+  SHEET_TILE,
+  sheetLayout,
+  zipFileName,
+} from "./image";
+import type { Library, Plan } from "./types";
 
 describe("imageFileName", () => {
   it("names the picture after the plan and page without characters Windows refuses in a file name", () => {
@@ -28,5 +40,49 @@ describe("leftOutSelector", () => {
     expect(leftOutSelector(true)).not.toContain('"ink"');
     expect(leftOutSelector(true)).toContain('[data-layer="selection"]');
     expect(leftOutSelector(false)).toContain('[data-layer="ink"]');
+  });
+});
+
+describe("pictures of several plans", () => {
+  const plan = (id: string, name: string, pageIds: string[]): Plan => ({
+    id,
+    name,
+    mapId: "40_Test",
+    modeId: "cvc_domination",
+    team: 0,
+    pageIds,
+    updatedAt: 1,
+  });
+  const page = (id: string, name: string) => ({ id, name, clock: "20:00", elements: [], ink: [] });
+  const library: Library = {
+    version: 1,
+    groups: [],
+    plans: { a: plan("a", "North", ["p1", "p2"]), b: plan("b", "North", ["p3", "gone"]), c: plan("c", "Cap rush", ["p4"]) },
+    pages: { p1: page("p1", "Spawn"), p2: page("p2", "Push"), p3: page("p3", "Spawn"), p4: page("p4", "Spawn") },
+  };
+
+  it("lists every page of each picked plan in order, numbered, with no two files sharing a name", () => {
+    expect(planPages(library, ["c", "a", "b", "missing"])).toEqual([
+      { planId: "c", pageId: "p4", fileName: "Cap rush - 1 Spawn.png" },
+      { planId: "a", pageId: "p1", fileName: "North - 1 Spawn.png" },
+      { planId: "a", pageId: "p2", fileName: "North - 2 Push.png" },
+      { planId: "b", pageId: "p3", fileName: "North - 1 Spawn (2).png" },
+    ]);
+  });
+
+  it("tiles pages in a near-square grid with a gap around and between them", () => {
+    const tall = SHEET_TILE + FOOTER_HEIGHT;
+    const five = sheetLayout(5);
+    expect(five.width).toBe(3 * SHEET_TILE + 4 * SHEET_GAP);
+    expect(five.height).toBe(2 * tall + 3 * SHEET_GAP);
+    expect(five.spots[0]).toEqual([SHEET_GAP, SHEET_GAP]);
+    expect(five.spots[3]).toEqual([SHEET_GAP, 2 * SHEET_GAP + tall]);
+    expect(five.spots[4]).toEqual([2 * SHEET_GAP + SHEET_TILE, 2 * SHEET_GAP + tall]);
+    expect(sheetLayout(1).spots).toEqual([[SHEET_GAP, SHEET_GAP]]);
+  });
+
+  it("names the ZIP after how many plans it holds", () => {
+    expect(zipFileName(1)).toBe("Crowsnest - 1 plan.zip");
+    expect(zipFileName(7)).toBe("Crowsnest - 7 plans.zip");
   });
 });

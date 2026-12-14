@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.9.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.8.0...v1.9.0) (2026-12-14)
+
+
+### Features
+
+* **chart:** export several plans, flip in place and tidy the page bar ([abb2611](https://github.com/SatanshuMishra/crowsnest/commit/abb26112de3a61187771684cead197038fdd79b5))
+* **chart:** flip selections in place and reach ink tools from the radial ([173490e](https://github.com/SatanshuMishra/crowsnest/commit/173490e3c9cf81847c24111df718cc6295e9019d))
+* **chart:** open page options with a right-click and centre tab text ([99550a8](https://github.com/SatanshuMishra/crowsnest/commit/99550a8da44cc1fd0e4c874b5c078dfabb62a581))
+* **chart:** pick several plans and export their codes together ([3b6f0b9](https://github.com/SatanshuMishra/crowsnest/commit/3b6f0b9e69e699849a3af65dc8c3be1b8aa1d691))
+
+
+### Bug Fixes
+
+* **chart:** cap plan export at what one paste opens and drop stale picks ([b8b14d0](https://github.com/SatanshuMishra/crowsnest/commit/b8b14d0c1c9c1692e38a8a4f4ac567495740d2cc))
+* **chart:** let the selection box reach ships off the map ([3c4e775](https://github.com/SatanshuMishra/crowsnest/commit/3c4e775a0f8b45d3a6b9ce3974c5029b19ae3c3f))
+
 ## [1.8.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.7.2...v1.8.0) (2026-12-13)
 
 

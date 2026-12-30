@@ -195,7 +195,7 @@ const STAT_NAMES: Record<StatKind, StatName> = {
     short: "Comm karma",
     name: "Community karma",
     scopes: ACCOUNT_ONLY,
-    help: "Votes other players leave on wows-karma.com, a fan website that is not part of the game. They also fill in Karma where Wargaming gives none.",
+    help: "Votes other players leave on wows-karma.com, a fan website that is not part of the game.",
     notice: "Sends the account IDs of everyone in your battle to wows-karma.com.",
   },
   accountAge: {

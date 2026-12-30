@@ -2,9 +2,17 @@
   import StatCell from "./StatCell.svelte";
   import { divisionLetter, romanNumeral, shipClassBadge } from "../../lib/format";
   import type { ColumnGroup, StatColumn } from "../../lib/columns";
-  import { awaitsShipStats, columnValue, playerLines, type PlayerLines } from "../../lib/team";
+  import {
+    KARMA_SETTLED,
+    awaitsKarma,
+    awaitsShipStats,
+    columnValue,
+    karmaGap,
+    playerLines,
+    type PlayerLines,
+  } from "../../lib/team";
   import { highlightTier, isTierable, statTier, tierColor } from "../../lib/tiers";
-  import type { CommunityKarmaState, Player, Settings } from "../../lib/types";
+  import type { KarmaStates, Player, Settings } from "../../lib/types";
 
   interface Props {
     rowKey: string;
@@ -14,7 +22,7 @@
     rated?: boolean;
     solo: boolean;
     suffix?: string;
-    communityKarma?: CommunityKarmaState;
+    karmaStates?: KarmaStates;
     describedBy: string;
     onopen: (player: Player, row: HTMLTableRowElement) => void;
     onclan: (player: Player, row: HTMLTableRowElement) => void;
@@ -28,7 +36,7 @@
     rated = true,
     solo,
     suffix = "",
-    communityKarma = "ready",
+    karmaStates = KARMA_SETTLED,
     describedBy,
     onopen,
     onclan,
@@ -73,13 +81,6 @@
       return "Ship stats unavailable";
     }
     return group.scope === "ship" ? "No battles in this ship" : "No battles in this class";
-  }
-
-  function missingReason(column: StatColumn): string | undefined {
-    if (column.kind !== "communityKarma") {
-      return undefined;
-    }
-    return communityKarma === "unavailable" ? "wows-karma.com did not answer" : "Not on wows-karma.com yet";
   }
 
   function expectedFor(column: StatColumn) {
@@ -177,12 +178,12 @@
             kind={column.kind}
             label={column.name + suffix}
             {value}
-            missing={gap ?? missingReason(column)}
+            missing={gap ?? karmaGap(column.kind, karmaStates)}
             tier={rated ? statTier(column.kind, value, expectedFor(column)) : null}
             rated={rated && isTierable(column.scope, column.kind)}
             colored={settings.coloredValues}
             pending={awaitsShipStats(stats, column.scope, column.kind) ||
-              (column.kind === "communityKarma" && communityKarma === "pending")}
+              awaitsKarma(column.kind, value, karmaStates)}
           />
         {/each}
       {/if}

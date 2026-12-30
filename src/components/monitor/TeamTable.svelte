@@ -6,9 +6,9 @@
   import { fallbackReason, MISSING, RANDOM_SOURCE, sourceTag } from "../../lib/format";
   import { NO_ROWS, settledRows, slideRows } from "../../lib/rowMotion";
   import { PLAYER_COLUMN, SHIP_COLUMN, sortApplies, sortRows, teamRows } from "../../lib/sort";
-  import { absentKinds, hasSoloSplit, labelSuffix } from "../../lib/team";
+  import { KARMA_SETTLED, absentKinds, hasSoloSplit, labelSuffix } from "../../lib/team";
   import { tiersApply } from "../../lib/tiers";
-  import type { ColumnSort, CommunityKarmaState, Player, Settings, StatSource } from "../../lib/types";
+  import type { ColumnSort, KarmaStates, Player, Settings, StatSource } from "../../lib/types";
 
   interface Props {
     side: "allies" | "enemies";
@@ -21,7 +21,7 @@
     marked?: string | null;
     stacked?: boolean;
     sort?: ColumnSort | null;
-    communityKarma?: CommunityKarmaState;
+    karmaStates?: KarmaStates;
     onsort?: (column: string) => void;
     onopen?: (player: Player, row: HTMLTableRowElement) => void;
     onclan?: (player: Player, row: HTMLTableRowElement) => void;
@@ -38,7 +38,7 @@
     marked = null,
     stacked = false,
     sort = null,
-    communityKarma = "ready",
+    karmaStates = KARMA_SETTLED,
     onsort = () => undefined,
     onopen = () => undefined,
     onclan = () => undefined,
@@ -128,7 +128,7 @@
             {rated}
             {solo}
             {suffix}
-            {communityKarma}
+            {karmaStates}
             describedBy="{id}-hint"
             {onopen}
             {onclan}

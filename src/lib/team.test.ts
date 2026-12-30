@@ -6,10 +6,12 @@ import {
   absentKinds,
   averageName,
   averageOf,
+  awaitsKarma,
   awaitsShipStats,
   columnValue,
   coverageLabel,
   hasSoloSplit,
+  karmaGap,
   labelSuffix,
   leftOutNote,
   lineValue,
@@ -117,6 +119,31 @@ describe("awaitsShipStats", () => {
     expect(awaitsShipStats(loaded(), "ship", "winRate")).toBe(false);
     expect(awaitsShipStats(loaded({ shipState: "unavailable" }), "account", "personalRating")).toBe(false);
     expect(awaitsShipStats({ kind: "pending" }, "ship", "winRate")).toBe(false);
+  });
+});
+
+describe("awaitsKarma", () => {
+  const states = { karma: "pending", communityKarma: "ready" } as const;
+
+  it.each([
+    ["a score still on its way", "karma", null, true],
+    ["a score that landed before the others", "karma", 0, false],
+    ["a karma whose answers are all in", "communityKarma", null, false],
+    ["any other statistic", "battles", null, false],
+  ] as const)("reads %s", (_, kind, value, expected) => {
+    expect(awaitsKarma(kind, value, states)).toBe(expected);
+  });
+});
+
+describe("karmaGap", () => {
+  it.each([
+    ["karma", "ready", "Wargaming gave no karma"],
+    ["karma", "unavailable", "Wargaming did not answer"],
+    ["communityKarma", "ready", "Not on wows-karma.com yet"],
+    ["communityKarma", "unavailable", "wows-karma.com did not answer"],
+    ["battles", "unavailable", undefined],
+  ] as const)("says why %s is blank when %s", (kind, state, expected) => {
+    expect(karmaGap(kind, { karma: state, communityKarma: state })).toBe(expected);
   });
 });
 

@@ -175,7 +175,6 @@ mod tests {
                 account_id,
                 hidden: false,
                 created_at: None,
-                karma: None,
                 blocks,
             },
         )

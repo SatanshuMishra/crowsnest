@@ -1,7 +1,7 @@
 import { chosenColumns, columnFor, statName, type StatColumn, type StatScope } from "./columns";
 import { statModeBattles, type StatKind } from "./format";
 import { tiersApply } from "./tiers";
-import type { Player, PlayerStats, Split, StatLine, StatMode, StatSource, TeamAverage } from "./types";
+import type { KarmaStates, Player, PlayerStats, Split, StatLine, StatMode, StatSource, TeamAverage } from "./types";
 
 export const WEIGHT_CAP = 40;
 
@@ -203,6 +203,28 @@ export function awaitsShipStats(stats: PlayerStats, scope: StatScope, kind: Stat
   }
   return scope !== "account" || (kind !== null && BUILT_FROM_SHIP_STATS.has(kind));
 }
+
+const KARMA_GAPS = {
+  karma: { silent: "Wargaming did not answer", unknown: "Wargaming gave no karma" },
+  communityKarma: { silent: "wows-karma.com did not answer", unknown: "Not on wows-karma.com yet" },
+} as const;
+
+function isKarma(kind: StatKind): kind is keyof KarmaStates {
+  return kind in KARMA_GAPS;
+}
+
+export function awaitsKarma(kind: StatKind, value: number | null, states: KarmaStates): boolean {
+  return isKarma(kind) && value === null && states[kind] === "pending";
+}
+
+export function karmaGap(kind: StatKind, states: KarmaStates): string | undefined {
+  if (!isKarma(kind)) {
+    return undefined;
+  }
+  return states[kind] === "unavailable" ? KARMA_GAPS[kind].silent : KARMA_GAPS[kind].unknown;
+}
+
+export const KARMA_SETTLED: KarmaStates = { karma: "ready", communityKarma: "ready" };
 
 export interface Sample {
   value: number;

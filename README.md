@@ -31,6 +31,7 @@ Crowsnest talks to three places, and to a fourth only if you ask for it, all ove
 | Where | What is sent | Why |
 |---|---|---|
 | Wargaming API (`api.worldofwarships.eu`, `.com`, `.asia`) | Player names and account ids from your current battle, the ids of a clan you open and its members, and the application id | To fetch public statistics |
+| Wargaming player profiles (`vortex.worldofwarships.eu`, `.com`, `.asia`) | Account ids from your current battle, one request each | In-game karma, only while you show the Karma column |
 | wows-numbers.com | Nothing; a plain download | Expected values for personal rating, at most daily |
 | GitHub | Nothing beyond the request itself | Update check, which you can turn off |
 | wows-karma.com | Account ids from your current battle | Community votes, only while you show the Community karma column |

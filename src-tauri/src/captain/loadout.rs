@@ -1970,7 +1970,8 @@ mod tests {
             region: None,
             arena,
             stat_source: StatSource::RANDOM,
-            community_karma: crate::model::CommunityKarma::Off,
+            karma: crate::model::KarmaState::Off,
+            community_karma: crate::model::KarmaState::Off,
             allies: Team::of(Vec::new()),
             enemies: Team::of(Vec::new()),
         }

@@ -382,7 +382,6 @@ mod tests {
             account_id,
             hidden,
             created_at: None,
-            karma: None,
             blocks: StatBlocks::from_iter([(
                 "pvp".to_owned(),
                 Totals {

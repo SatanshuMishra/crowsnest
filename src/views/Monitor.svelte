@@ -127,7 +127,7 @@
               {playing}
               {stacked}
               sort={settings.sort}
-              communityKarma={battle.communityKarma}
+              karmaStates={battle}
               onsort={sortBy}
               onopen={(player, row) => openPlayer("allies", player, row)}
               onclan={(player, row) => openClan(player, row, null)}
@@ -141,7 +141,7 @@
               {playing}
               {stacked}
               sort={settings.sort}
-              communityKarma={battle.communityKarma}
+              karmaStates={battle}
               onsort={sortBy}
               onopen={(player, row) => openPlayer("enemies", player, row)}
               onclan={(player, row) => openClan(player, row, null)}

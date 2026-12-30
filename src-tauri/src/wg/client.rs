@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::hash::Hash;
 use std::iter;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once, PoisonError};
 use std::time::Duration;
 
@@ -51,7 +50,6 @@ const DETAIL_FIELDS: [&str; 15] = [
     "max_planes_killed",
 ];
 const OBJECTIVE_FIELDS: [&str; 2] = ["capture_points", "dropped_capture_points"];
-const INVALID_FIELD: u16 = 407;
 const BLOCK_RETURNED_UNASKED: &str = "pvp";
 const SHIP_FIELDS: &str = "ship_id,name,tier,type,nation,is_premium,is_special";
 
@@ -151,7 +149,6 @@ pub struct AccountRecord {
     pub account_id: u64,
     pub hidden: bool,
     pub created_at: Option<i64>,
-    pub karma: Option<i64>,
     pub blocks: StatBlocks,
 }
 
@@ -180,7 +177,6 @@ pub struct WgClient {
     origin: Arc<str>,
     application_id: Arc<str>,
     limiter: Arc<RateLimiter>,
-    karma_retired: Arc<AtomicBool>,
 }
 
 impl WgClient {
@@ -200,7 +196,6 @@ impl WgClient {
             origin: Arc::from(origin),
             application_id: Arc::from(application_id),
             limiter: Arc::new(RateLimiter::new(MAX_STARTS_PER_WINDOW, RATE_WINDOW)),
-            karma_retired: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -239,32 +234,7 @@ impl WgClient {
         ids: &[u64],
         blocks: &[&str],
     ) -> Result<HashMap<u64, AccountRecord>, WgError> {
-        if self.karma_retired.load(Ordering::SeqCst) {
-            return self.accounts_with(ids, blocks, Karma::Skipped).await;
-        }
-        match self.accounts_with(ids, blocks, Karma::Asked).await {
-            Err(WgError::Api {
-                code: INVALID_FIELD,
-                ..
-            }) => {
-                let without_karma = self.accounts_with(ids, blocks, Karma::Skipped).await;
-                if without_karma.is_ok() {
-                    log::info!("Wargaming no longer publishes karma; asking without it");
-                    self.karma_retired.store(true, Ordering::SeqCst);
-                }
-                without_karma
-            }
-            outcome => outcome,
-        }
-    }
-
-    async fn accounts_with(
-        &self,
-        ids: &[u64],
-        blocks: &[&str],
-        karma: Karma,
-    ) -> Result<HashMap<u64, AccountRecord>, WgError> {
-        self.gather(account_info_requests(ids, blocks, karma), parse_accounts)
+        self.gather(account_info_requests(ids, blocks), parse_accounts)
             .await
     }
 
@@ -337,15 +307,19 @@ where
 }
 
 async fn exchange(request: reqwest::RequestBuilder) -> Result<Payload, WgError> {
+    decode_envelope(&answer_body(request, MAX_RESPONSE_BYTES).await?)
+}
+
+pub(super) async fn answer_body(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Result<Vec<u8>, WgError> {
     let response = request.send().await.map_err(transport_failure)?;
     let status = response.status();
     if !status.is_success() {
         return Err(status_failure(status.as_u16()));
     }
-    let body = read_limited(response, MAX_RESPONSE_BYTES)
-        .await
-        .map_err(body_failure)?;
-    decode_envelope(&body)
+    read_limited(response, limit).await.map_err(body_failure)
 }
 
 fn body_failure(error: BodyError) -> WgError {
@@ -566,13 +540,7 @@ fn account_list_requests(names: &[String]) -> Vec<ApiRequest> {
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Karma {
-    Asked,
-    Skipped,
-}
-
-fn account_info_requests(ids: &[u64], blocks: &[&str], karma: Karma) -> Vec<ApiRequest> {
+fn account_info_requests(ids: &[u64], blocks: &[&str]) -> Vec<ApiRequest> {
     let prefixed: Vec<String> = blocks
         .iter()
         .map(|block| format!("statistics.{block}"))
@@ -586,7 +554,7 @@ fn account_info_requests(ids: &[u64], blocks: &[&str], karma: Karma) -> Vec<ApiR
                 with_extra(
                     vec![
                         ("account_id", joined(chunk)),
-                        ("fields", account_info_fields(&prefixed, karma)),
+                        ("fields", account_info_fields(&prefixed)),
                     ],
                     blocks,
                     "statistics.",
@@ -658,10 +626,9 @@ fn block_fields(prefix: &str, depth: Depth) -> impl Iterator<Item = String> {
     depth.fields().map(move |field| format!("{prefix}.{field}"))
 }
 
-fn account_info_fields(blocks: &[&str], karma: Karma) -> String {
+fn account_info_fields(blocks: &[&str]) -> String {
     ["account_id", "hidden_profile", "created_at"]
         .into_iter()
-        .chain((karma == Karma::Asked).then_some("karma"))
         .map(str::to_owned)
         .chain(
             blocks
@@ -754,6 +721,10 @@ fn not_an_envelope(error: serde_json::Error) -> WgError {
 
 fn decode_failure(error: serde_json::Error) -> WgError {
     WgError::Decode(error.to_string())
+}
+
+pub(super) fn decoded<T: DeserializeOwned>(body: &[u8]) -> Result<T, WgError> {
+    serde_json::from_slice(body).map_err(decode_failure)
 }
 
 pub(super) fn data_as<T: DeserializeOwned>(data: Value) -> Result<T, WgError> {
@@ -859,7 +830,6 @@ struct RawListedAccount {
 struct RawAccount {
     hidden_profile: Option<bool>,
     created_at: Option<i64>,
-    karma: Option<i64>,
     statistics: Option<HashMap<String, Value>>,
 }
 
@@ -933,7 +903,6 @@ fn account_record(account_id: u64, raw: RawAccount, listed_hidden: bool) -> Acco
         account_id,
         hidden: raw.hidden_profile.unwrap_or_default() || listed_hidden,
         created_at: raw.created_at,
-        karma: raw.karma,
         blocks: stat_blocks(raw.statistics.unwrap_or_default()),
     }
 }
@@ -1214,7 +1183,6 @@ mod tests {
                 account_id: 500_100_001,
                 hidden: false,
                 created_at: Some(1_420_070_400),
-                karma: None,
                 blocks: blocks(&[
                     (
                         "pvp",
@@ -1238,7 +1206,6 @@ mod tests {
                 account_id: 500_100_002,
                 hidden: true,
                 created_at: Some(1_451_606_400),
-                karma: None,
                 blocks: StatBlocks::default(),
             }
         );
@@ -1410,7 +1377,7 @@ mod tests {
     #[test]
     fn account_and_clan_lookups_batch_ids_by_one_hundred() {
         let ids = account_ids(230);
-        let info = account_info_requests(&ids, &RANDOM_BLOCKS, Karma::Asked);
+        let info = account_info_requests(&ids, &RANDOM_BLOCKS);
         let clans = clan_membership_requests(&ids);
         for requests in [&info, &clans] {
             let batch_sizes: Vec<usize> = requests
@@ -1430,8 +1397,7 @@ mod tests {
         assert!(fields.contains(&"statistics.pvp_solo.damage_dealt"));
         assert!(fields.contains(&"statistics.pvp_div2.wins"));
         assert!(fields.contains(&"statistics.pvp_div3.xp"));
-        assert!(fields.contains(&"karma"));
-        assert_eq!(fields.len(), 28);
+        assert_eq!(fields.len(), 27);
         assert_eq!(param(&clans[0], "extra"), Some("clan"));
         let url = request_url(&api_origin(Region::Asia), APPLICATION_ID, &clans[0]).expect("url");
         assert_eq!(url.host_str(), Some("api.worldofwarships.asia"));
@@ -1441,7 +1407,7 @@ mod tests {
     #[test]
     fn empty_inputs_need_no_requests() {
         assert!(account_list_requests(&[]).is_empty());
-        assert!(account_info_requests(&[], &RANDOM_BLOCKS, Karma::Asked).is_empty());
+        assert!(account_info_requests(&[], &RANDOM_BLOCKS).is_empty());
         assert!(clan_membership_requests(&[]).is_empty());
     }
 
@@ -1519,26 +1485,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn accounts_still_load_once_wargaming_removes_the_karma_field() {
-        let refusal = error_body(407, "INVALID_FIELDS");
-        let server = Loopback::serving(vec![
-            json_answer(&refusal),
-            json_answer(ACCOUNT_INFO),
-            json_answer(ACCOUNT_INFO),
-        ]);
-        let client = server.client();
-        for _ in 0..2 {
-            let accounts = client.accounts(&[500_100_001], &["pvp"]).await;
-            assert!(accounts.is_ok_and(|found| found.contains_key(&500_100_001)));
-        }
-        assert_eq!(server.connections(), 3);
-    }
-
     #[test]
     fn mode_blocks_other_than_random_totals_are_asked_for_as_extras() {
         let coop = ["pve", "pve_solo", "pvp"];
-        let info = account_info_requests(&account_ids(2), &coop, Karma::Asked);
+        let info = account_info_requests(&account_ids(2), &coop);
         assert_eq!(
             param(&info[0], "extra"),
             Some("statistics.pve,statistics.pve_solo")

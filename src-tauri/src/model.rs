@@ -562,7 +562,7 @@ impl Team {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CommunityKarma {
+pub enum KarmaState {
     #[default]
     Off,
     Pending,
@@ -577,7 +577,8 @@ pub struct Battle {
     pub region: Option<Region>,
     pub arena: ArenaInfo,
     pub stat_source: StatSource,
-    pub community_karma: CommunityKarma,
+    pub karma: KarmaState,
+    pub community_karma: KarmaState,
     pub allies: Team,
     pub enemies: Team,
 }

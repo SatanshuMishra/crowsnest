@@ -20,10 +20,10 @@ use crate::captain::impact::SkillImpacts;
 use crate::captain::loadout::{self, CaptainReader};
 use crate::clan::{CLAN_RATINGS_EVENT, ClanDesk, ClanReport, ClanSources};
 use crate::game::{config, install};
-use crate::karma::{self, KarmaRecord};
+use crate::karma::{self, COMMUNITY_KARMA_COLUMN};
 use crate::model::{
-    ArenaInfo, ArenaVehicle, Battle, CaptainImpacts, CaptainReport, CommunityKarma, Details,
-    GameInstall, InstallSource, Notice, NoticeLevel, Phase, Player, PlayerStats, Region, Relation,
+    ArenaInfo, ArenaVehicle, Battle, CaptainImpacts, CaptainReport, Details, GameInstall,
+    InstallSource, KarmaState, Notice, NoticeLevel, Phase, Player, PlayerStats, Region, Relation,
     ShipClass, ShipStatsState, SkillCatalog, Snapshot, StatLine, StatMode, StatSource, Team,
     Totals,
 };
@@ -34,6 +34,7 @@ use crate::settings::Settings;
 use crate::ship_log::{References, SHIP_LOG_EVENT, ShipLog, ShipLogger, Sortie, Sources};
 use crate::wg::catalog::ShipCatalog;
 use crate::wg::client::{AccountRecord, ClanBadge, ShipRecord, WgClient, WgError};
+use crate::wg::profile::{self, KARMA_COLUMN};
 
 mod answers;
 mod cache;
@@ -47,6 +48,7 @@ use report::{Gaps, Tally};
 
 pub const SNAPSHOT_EVENT: &str = "snapshot";
 const SHIP_STATS_CONCURRENCY: usize = 4;
+const KARMA_CONCURRENCY: usize = 6;
 const EXPECTED_VALUES_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const REFERENCE_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 const SUPERVISE_INTERVAL: Duration = Duration::from_secs(5);
@@ -198,53 +200,98 @@ struct Progress {
     budget: Budget,
     tally: Tally,
     gaps: Gaps,
-    votes: Votes,
+    karmas: Karmas,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Vote {
+enum KarmaKind {
+    Game,
+    Community,
+}
+
+impl KarmaKind {
+    const ALL: [KarmaKind; 2] = [KarmaKind::Game, KarmaKind::Community];
+
+    fn column(self) -> &'static str {
+        match self {
+            KarmaKind::Game => KARMA_COLUMN,
+            KarmaKind::Community => COMMUNITY_KARMA_COLUMN,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Score {
     Asked,
-    Answered(Option<KarmaRecord>),
+    Answered(Option<i64>),
     Failed,
 }
 
 #[derive(Default)]
-struct Votes(HashMap<u64, Vote>);
+struct Scores(HashMap<u64, Score>);
 
-impl Votes {
+impl Scores {
     fn due(&self, ids: &BTreeSet<u64>, scope: Scope) -> Vec<u64> {
         ids.iter()
             .copied()
             .filter(|id| match self.0.get(id) {
                 None => true,
-                Some(Vote::Failed) => scope == Scope::Refresh,
-                Some(Vote::Asked | Vote::Answered(_)) => false,
+                Some(Score::Failed) => scope == Scope::Refresh,
+                Some(Score::Asked | Score::Answered(_)) => false,
             })
             .collect()
     }
 
-    fn marking(self, ids: &[u64], vote: impl Fn(u64) -> Vote) -> Votes {
-        let marked = ids.iter().map(|id| (*id, vote(*id)));
-        Votes(self.0.into_iter().chain(marked).collect())
+    fn marking(self, ids: &[u64], score: impl Fn(u64) -> Score) -> Scores {
+        let marked = ids.iter().map(|id| (*id, score(*id)));
+        Scores(self.0.into_iter().chain(marked).collect())
     }
 
-    fn record(&self, account_id: u64) -> Option<KarmaRecord> {
+    fn of(&self, account_id: u64) -> Option<i64> {
         match self.0.get(&account_id) {
-            Some(Vote::Answered(record)) => *record,
+            Some(Score::Answered(score)) => *score,
             _ => None,
         }
     }
 
-    fn shown(&self, wanted: bool, finding_players: bool) -> CommunityKarma {
-        let any = |matches: fn(&Vote) -> bool| self.0.values().any(matches);
+    fn state(&self, wanted: bool, finding_players: bool) -> KarmaState {
+        let any = |matches: fn(&Score) -> bool| self.0.values().any(matches);
         if !wanted {
-            CommunityKarma::Off
-        } else if any(|vote| matches!(vote, Vote::Answered(_))) {
-            CommunityKarma::Ready
-        } else if any(|vote| *vote == Vote::Asked) || (self.0.is_empty() && finding_players) {
-            CommunityKarma::Pending
+            KarmaState::Off
+        } else if any(|score| *score == Score::Asked) || (self.0.is_empty() && finding_players) {
+            KarmaState::Pending
+        } else if any(|score| matches!(score, Score::Answered(_))) {
+            KarmaState::Ready
         } else {
-            CommunityKarma::Unavailable
+            KarmaState::Unavailable
+        }
+    }
+}
+
+#[derive(Default)]
+struct Karmas {
+    game: Scores,
+    community: Scores,
+}
+
+impl Karmas {
+    fn scores(&self, kind: KarmaKind) -> &Scores {
+        match kind {
+            KarmaKind::Game => &self.game,
+            KarmaKind::Community => &self.community,
+        }
+    }
+
+    fn marking(self, kind: KarmaKind, ids: &[u64], score: impl Fn(u64) -> Score) -> Karmas {
+        match kind {
+            KarmaKind::Game => Karmas {
+                game: self.game.marking(ids, score),
+                ..self
+            },
+            KarmaKind::Community => Karmas {
+                community: self.community.marking(ids, score),
+                ..self
+            },
         }
     }
 }
@@ -407,14 +454,16 @@ impl Monitor {
             self.reconfigure(settings);
             return;
         }
-        let karma_toggled = current.shows_community_karma() != settings.shows_community_karma();
+        let karma_toggled = KarmaKind::ALL
+            .into_iter()
+            .any(|kind| current.shows(kind.column()) != settings.shows(kind.column()));
         *lock(&self.0.settings) = settings;
         if karma_toggled {
-            self.show_community_karma();
+            self.show_karma();
         }
     }
 
-    fn show_community_karma(&self) {
+    fn show_karma(&self) {
         let Some(load) = self.current_load() else {
             return;
         };
@@ -1118,44 +1167,86 @@ impl Monitor {
     }
 
     fn ask_karma(&self, load: &BattleLoad, scope: Scope) {
-        if !self.settings().shows_community_karma() {
-            return;
-        }
+        let settings = self.settings();
         let Some(load) = self
             .current_load()
             .filter(|current| current.generation == load.generation)
         else {
             return;
         };
-        let ids = self.claim_votes(&load, scope);
-        if ids.is_empty() {
-            return;
-        }
-        let monitor = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let outcome = karma::look_up(&monitor.0.http, load.client.region(), &ids).await;
-            if let Err(error) = &outcome {
-                log::warn!("community karma unavailable: {error}");
+        for kind in KarmaKind::ALL {
+            if !settings.shows(kind.column()) {
+                continue;
             }
-            monitor.commit(&load, |progress| Progress {
-                votes: progress.votes.marking(&ids, |id| match &outcome {
-                    Ok(records) => Vote::Answered(records.get(&id).copied()),
-                    Err(_) => Vote::Failed,
-                }),
-                ..progress
+            let ids = self.claim_scores(&load, kind, scope);
+            if ids.is_empty() {
+                continue;
+            }
+            let (monitor, load) = (self.clone(), Arc::clone(&load));
+            tauri::async_runtime::spawn(async move {
+                match kind {
+                    KarmaKind::Game => monitor.ask_game_karma(&load, ids).await,
+                    KarmaKind::Community => monitor.ask_community_karma(&load, ids).await,
+                }
             });
+        }
+    }
+
+    async fn ask_game_karma(&self, load: &BattleLoad, ids: Vec<u64>) {
+        let (players, region) = (ids.len(), load.client.region());
+        let failures: Vec<WgError> = stream::iter(ids)
+            .take_while(|_| std::future::ready(self.is_current(load.generation)))
+            .map(|id| async move { (id, profile::karma(&self.0.http, region, id).await) })
+            .buffer_unordered(KARMA_CONCURRENCY)
+            .filter_map(|(id, outcome)| {
+                let score = match &outcome {
+                    Ok(karma) => Score::Answered(*karma),
+                    Err(_) => Score::Failed,
+                };
+                self.mark_scores(load, KarmaKind::Game, &[id], |_| score);
+                std::future::ready(outcome.err())
+            })
+            .collect()
+            .await;
+        if let Some(error) = failures.first() {
+            let missing = failures.len();
+            log::warn!("karma unavailable for {missing} of {players} players: {error}");
+        }
+    }
+
+    async fn ask_community_karma(&self, load: &BattleLoad, ids: Vec<u64>) {
+        let outcome = karma::look_up(&self.0.http, load.client.region(), &ids).await;
+        if let Err(error) = &outcome {
+            log::warn!("community karma unavailable: {error}");
+        }
+        self.mark_scores(load, KarmaKind::Community, &ids, |id| match &outcome {
+            Ok(votes) => Score::Answered(votes.get(&id).copied().flatten()),
+            Err(_) => Score::Failed,
         });
     }
 
-    fn claim_votes(&self, load: &BattleLoad, scope: Scope) -> Vec<u64> {
+    fn mark_scores(
+        &self,
+        load: &BattleLoad,
+        kind: KarmaKind,
+        ids: &[u64],
+        score: impl Fn(u64) -> Score,
+    ) {
+        self.commit(load, |progress| Progress {
+            karmas: progress.karmas.marking(kind, ids, score),
+            ..progress
+        });
+    }
+
+    fn claim_scores(&self, load: &BattleLoad, kind: KarmaKind, scope: Scope) -> Vec<u64> {
         let shown = shown_account_ids(self.snapshot().battle.as_ref());
         let mut progress = lock(&load.progress);
         let players: BTreeSet<u64> = progress.answers.known_ids().chain(shown).collect();
-        let ids = progress.votes.due(&players, scope);
+        let ids = progress.karmas.scores(kind).due(&players, scope);
         if !ids.is_empty() {
             let current = std::mem::take(&mut *progress);
             let asked = Progress {
-                votes: current.votes.marking(&ids, |_| Vote::Asked),
+                karmas: current.karmas.marking(kind, &ids, |_| Score::Asked),
                 ..current
             };
             *progress = self.show(load, asked);
@@ -1300,8 +1391,10 @@ impl Monitor {
         let answers = &progress.answers;
         let source = answers.source(load.planned);
         let expected = rated_against(source, progress.expected.as_ref());
-        let wants_votes = self.settings().shows_community_karma();
-        let votes = wants_votes.then_some(&progress.votes);
+        let settings = self.settings();
+        let wanted = |kind: KarmaKind| settings.shows(kind.column());
+        let scores = |kind| wanted(kind).then(|| progress.karmas.scores(kind));
+        let (game, community) = (scores(KarmaKind::Game), scores(KarmaKind::Community));
         let region = load.client.region();
         let now = Instant::now();
         let humans: Vec<(&ArenaVehicle, Standing, CacheKey)> = load
@@ -1362,16 +1455,20 @@ impl Monitor {
                 |vehicle| {
                     rows.get(vehicle.name.as_str())
                         .map_or(PlayerStats::Bot, |(stats, _)| {
-                            with_votes(stats.clone(), votes)
+                            with_karma(stats.clone(), game, community)
                         })
                 },
             ),
             &answers.roster,
         );
+        let finding_players = progress.loading() || progress.healing;
+        let state = |kind| {
+            let scores = progress.karmas.scores(kind);
+            scores.state(wanted(kind), finding_players)
+        };
         let battle = Battle {
-            community_karma: progress
-                .votes
-                .shown(wants_votes, progress.loading() || progress.healing),
+            karma: state(KarmaKind::Game),
+            community_karma: state(KarmaKind::Community),
             ..battle
         };
         View { battle, gaps }
@@ -1801,7 +1898,7 @@ impl Roster {
             same_class_solo: class_line(splits.solo),
             ship_state: ships.state_of(account.account_id),
             created_at: account.created_at,
-            karma: account.karma,
+            karma: None,
             community_karma: None,
         }
     }
@@ -1874,25 +1971,21 @@ fn shown_account_ids(battle: Option<&Battle>) -> Vec<u64> {
         .collect()
 }
 
-fn with_votes(stats: PlayerStats, votes: Option<&Votes>) -> PlayerStats {
-    let PlayerStats::Loaded {
-        account_id, karma, ..
-    } = &stats
-    else {
-        return stats;
-    };
-    let record = votes.and_then(|votes| votes.record(*account_id));
-    let known_karma = karma.or_else(|| record.and_then(|record| record.game));
-    let voted = record.and_then(|record| record.community);
+fn with_karma(
+    stats: PlayerStats,
+    game: Option<&Scores>,
+    community: Option<&Scores>,
+) -> PlayerStats {
     let mut shown = stats;
     if let PlayerStats::Loaded {
+        account_id,
         karma,
         community_karma,
         ..
     } = &mut shown
     {
-        *karma = known_karma;
-        *community_karma = voted;
+        *karma = game.and_then(|scores| scores.of(*account_id));
+        *community_karma = community.and_then(|scores| scores.of(*account_id));
     }
     shown
 }
@@ -2093,7 +2186,8 @@ fn assemble_battle(
         region,
         arena: arena.clone(),
         stat_source,
-        community_karma: CommunityKarma::Off,
+        karma: KarmaState::Off,
+        community_karma: KarmaState::Off,
         allies: Team::of(sorted(allies)),
         enemies: Team::of(sorted(enemies)),
     }
@@ -2331,7 +2425,6 @@ mod tests {
                     account_id: 7,
                     hidden: true,
                     created_at: None,
-                    karma: None,
                     blocks: pvp_only(Totals {
                         battles: 10,
                         ..Totals::default()
@@ -2452,7 +2545,6 @@ mod tests {
                     account_id: 5,
                     hidden: false,
                     created_at: None,
-                    karma: None,
                     blocks: pvp_only(Totals {
                         battles: 10,
                         wins: 6,
@@ -2676,72 +2768,58 @@ mod tests {
     }
 
     #[test]
-    fn community_karma_is_asked_once_a_player_and_again_only_after_a_failure() {
+    fn karma_is_asked_once_a_player_and_again_only_after_a_failure() {
         let players = BTreeSet::from([1, 2, 3, 4]);
-        let votes = Votes(HashMap::from([
-            (1, Vote::Asked),
-            (2, Vote::Answered(None)),
-            (3, Vote::Failed),
+        let scores = Scores(HashMap::from([
+            (1, Score::Asked),
+            (2, Score::Answered(None)),
+            (3, Score::Failed),
         ]));
-        assert_eq!(votes.due(&players, Scope::Automatic), [4]);
-        assert_eq!(votes.due(&players, Scope::Refresh), [3, 4]);
+        assert_eq!(scores.due(&players, Scope::Automatic), [4]);
+        assert_eq!(scores.due(&players, Scope::Refresh), [3, 4]);
     }
 
     #[test]
-    fn community_karma_says_how_far_it_got() {
-        let shown = |votes: &[Vote], wanted, finding_players| {
-            Votes((1..).zip(votes.iter().copied()).collect()).shown(wanted, finding_players)
+    fn karma_says_how_far_it_got() {
+        let state = |scores: &[Score], wanted, finding_players| {
+            Scores((1..).zip(scores.iter().copied()).collect()).state(wanted, finding_players)
         };
+        let answered = Score::Answered(Some(4));
         let cases = [
-            (vec![Vote::Asked], false, true, CommunityKarma::Off),
-            (vec![], true, true, CommunityKarma::Pending),
-            (vec![], true, false, CommunityKarma::Unavailable),
-            (vec![Vote::Asked], true, false, CommunityKarma::Pending),
-            (vec![Vote::Failed], true, true, CommunityKarma::Unavailable),
+            (vec![Score::Asked], false, true, KarmaState::Off),
+            (vec![], true, true, KarmaState::Pending),
+            (vec![], true, false, KarmaState::Unavailable),
+            (vec![Score::Asked], true, false, KarmaState::Pending),
             (
-                vec![Vote::Answered(None), Vote::Asked],
+                vec![answered, Score::Asked],
                 true,
                 false,
-                CommunityKarma::Ready,
+                KarmaState::Pending,
             ),
+            (vec![answered, Score::Failed], true, true, KarmaState::Ready),
+            (vec![Score::Failed], true, true, KarmaState::Unavailable),
         ];
-        for (votes, wanted, finding_players, expected) in cases {
+        for (scores, wanted, finding_players, expected) in cases {
             assert_eq!(
-                shown(&votes, wanted, finding_players),
+                state(&scores, wanted, finding_players),
                 expected,
-                "{votes:?}, wanted {wanted}, finding players {finding_players}"
+                "{scores:?}, wanted {wanted}, finding players {finding_players}"
             );
         }
     }
 
     #[test]
-    fn community_karma_fills_in_karma_only_where_wargaming_gives_none() {
-        let with_karma = |karma| {
-            let base = visible_roster();
-            let account = AccountRecord {
-                karma,
-                ..base.accounts[&5].clone()
-            };
-            Roster {
-                accounts: HashMap::from([(5, account)]),
-                ..base
-            }
-            .stats_for(
-                &vehicle("Seen", Relation::Ally, 1),
-                &ShipResults::default(),
-                None,
-                StatMode::Random,
-                &ShipCatalog::default(),
-            )
-        };
-        let votes = Votes(HashMap::from([(
-            5,
-            Vote::Answered(Some(KarmaRecord {
-                game: Some(30),
-                community: Some(-2),
-            })),
-        )]));
-        let shown = |stats| match stats {
+    fn each_karma_shows_its_own_scores_and_never_the_other() {
+        let stats = visible_roster().stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &ShipResults::default(),
+            None,
+            StatMode::Random,
+            &ShipCatalog::default(),
+        );
+        let answered = |score| Scores(HashMap::from([(5, Score::Answered(Some(score)))]));
+        let (game, votes) = (answered(234), answered(-2));
+        let shown = |game, community| match with_karma(stats.clone(), game, community) {
             PlayerStats::Loaded {
                 karma,
                 community_karma,
@@ -2749,18 +2827,10 @@ mod tests {
             } => (karma, community_karma),
             _ => (None, None),
         };
-        assert_eq!(
-            shown(with_votes(with_karma(Some(12)), Some(&votes))),
-            (Some(12), Some(-2))
-        );
-        assert_eq!(
-            shown(with_votes(with_karma(None), Some(&votes))),
-            (Some(30), Some(-2))
-        );
-        assert_eq!(
-            shown(with_votes(with_karma(Some(12)), None)),
-            (Some(12), None)
-        );
+        assert_eq!(shown(Some(&game), Some(&votes)), (Some(234), Some(-2)));
+        assert_eq!(shown(Some(&game), None), (Some(234), None));
+        assert_eq!(shown(None, Some(&votes)), (None, Some(-2)));
+        assert_eq!(shown(Some(&Scores::default()), None), (None, None));
     }
 
     fn roster_with_blocks(blocks: StatBlocks) -> Roster {
@@ -2885,7 +2955,6 @@ mod tests {
             account_id: 6,
             hidden: true,
             created_at: None,
-            karma: None,
             blocks: with_block(pvp_only(battles(50, 20)), "pve", battles(40, 30)),
         };
         let roster = Roster {
@@ -3212,7 +3281,6 @@ mod tests {
             account_id: 6,
             hidden: true,
             created_at: None,
-            karma: None,
             blocks: pvp_only(battles(10, 5)),
         };
         let accounts: HashMap<u64, AccountRecord> = visible_roster()

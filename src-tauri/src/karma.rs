@@ -10,12 +10,6 @@ pub const COMMUNITY_KARMA_COLUMN: &str = "account.communityKarma";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KarmaRecord {
-    pub game: Option<i64>,
-    pub community: Option<i64>,
-}
-
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum KarmaError {
     #[error("could not reach wows-karma.com: {0}")]
@@ -30,7 +24,6 @@ pub enum KarmaError {
 #[serde(rename_all = "camelCase")]
 struct RawKarma {
     id: u64,
-    game_karma: Option<i64>,
     platform_karma: Option<i64>,
 }
 
@@ -42,7 +35,7 @@ fn origin(region: Region) -> &'static str {
     }
 }
 
-fn parse(body: &[u8]) -> Result<HashMap<u64, KarmaRecord>, KarmaError> {
+fn parse(body: &[u8]) -> Result<HashMap<u64, Option<i64>>, KarmaError> {
     let listed: Vec<RawKarma> = serde_json::from_slice(body).map_err(|error| {
         KarmaError::Decode(format!(
             "{:?} error at line {} column {}",
@@ -53,15 +46,7 @@ fn parse(body: &[u8]) -> Result<HashMap<u64, KarmaRecord>, KarmaError> {
     })?;
     Ok(listed
         .into_iter()
-        .map(|raw| {
-            (
-                raw.id,
-                KarmaRecord {
-                    game: raw.game_karma,
-                    community: raw.platform_karma,
-                },
-            )
-        })
+        .map(|raw| (raw.id, raw.platform_karma))
         .collect())
 }
 
@@ -69,7 +54,7 @@ pub async fn look_up(
     http: &reqwest::Client,
     region: Region,
     ids: &[u64],
-) -> Result<HashMap<u64, KarmaRecord>, KarmaError> {
+) -> Result<HashMap<u64, Option<i64>>, KarmaError> {
     ask(http, origin(region), ids).await
 }
 
@@ -77,7 +62,7 @@ async fn ask(
     http: &reqwest::Client,
     origin: &str,
     ids: &[u64],
-) -> Result<HashMap<u64, KarmaRecord>, KarmaError> {
+) -> Result<HashMap<u64, Option<i64>>, KarmaError> {
     let response = http
         .post(format!("{origin}/api/Player/karmas-full"))
         .timeout(TIMEOUT)
@@ -136,26 +121,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_request_brings_both_karmas_for_every_player_listed() {
+    async fn one_request_brings_the_votes_for_every_player_listed() {
         let (origin, served) = serving_once("200 OK", ANSWER);
         let found = ask(&http(), &origin, &[500_100_001, 500_100_002]).await;
         assert_eq!(
             found,
             Ok(HashMap::from([
-                (
-                    500_100_001,
-                    KarmaRecord {
-                        game: Some(21),
-                        community: Some(-4)
-                    }
-                ),
-                (
-                    500_100_002,
-                    KarmaRecord {
-                        game: None,
-                        community: None
-                    }
-                ),
+                (500_100_001, Some(-4)),
+                (500_100_002, None)
             ]))
         );
         let request = served.join().expect("served");

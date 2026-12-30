@@ -130,14 +130,18 @@ export interface Team {
   players: Player[];
 }
 
-export type CommunityKarmaState = "off" | "pending" | "ready" | "unavailable";
+export type KarmaState = "off" | "pending" | "ready" | "unavailable";
 
-export interface Battle {
+export interface KarmaStates {
+  karma: KarmaState;
+  communityKarma: KarmaState;
+}
+
+export interface Battle extends KarmaStates {
   id: string;
   region: Region | null;
   arena: ArenaInfo;
   statSource: StatSource;
-  communityKarma: CommunityKarmaState;
   allies: Team;
   enemies: Team;
 }

@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::karma::COMMUNITY_KARMA_COLUMN;
 use crate::model::Region;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -168,11 +167,11 @@ impl Settings {
         self.own_application_id().is_some()
     }
 
-    pub fn shows_community_karma(&self) -> bool {
+    pub fn shows(&self, wanted: &str) -> bool {
         self.columns
             .iter()
             .take(MAX_COLUMNS)
-            .any(|column| column == COMMUNITY_KARMA_COLUMN)
+            .any(|column| column == wanted)
     }
 
     fn own_application_id(&self) -> Option<&str> {
@@ -318,20 +317,22 @@ mod tests {
     }
 
     #[test]
-    fn community_karma_is_shown_only_when_its_column_is_chosen() {
-        assert!(!Settings::default().shows_community_karma());
+    fn a_column_is_shown_only_among_the_first_eight_chosen() {
+        assert!(Settings::default().shows("ship.battles"));
+        assert!(!Settings::default().shows("account.karma"));
         let chosen = Settings {
-            columns: vec!["ship.battles".into(), "account.communityKarma".into()],
+            columns: vec!["ship.battles".into(), "account.karma".into()],
             ..Settings::default()
         };
-        assert!(chosen.shows_community_karma());
+        assert!(chosen.shows("account.karma"));
+        assert!(!chosen.shows("account.communityKarma"));
         let past_the_eighth = Settings {
             columns: std::iter::repeat_n("ship.battles".to_owned(), MAX_COLUMNS)
-                .chain(["account.communityKarma".to_owned()])
+                .chain(["account.karma".to_owned()])
                 .collect(),
             ..Settings::default()
         };
-        assert!(!past_the_eighth.shows_community_karma());
+        assert!(!past_the_eighth.shows("account.karma"));
     }
 
     #[test]

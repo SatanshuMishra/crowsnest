@@ -12,12 +12,15 @@
     type SetupOutcome,
   } from "./lib/intro";
   import { keepOutsideDrops } from "./lib/drops";
+  import { viewForKey } from "./lib/places";
   import { app } from "./lib/state.svelte";
   import { toasts } from "./lib/toast.svelte";
   import type { Settings as SettingsValues } from "./lib/types";
   import ChartRoom from "./views/ChartRoom.svelte";
+  import Columns from "./views/Columns.svelte";
   import Monitor from "./views/Monitor.svelte";
   import Settings from "./views/Settings.svelte";
+  import ShipLog from "./views/ShipLog.svelte";
   import Setup from "./views/Setup.svelte";
 
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -61,7 +64,7 @@
     app.snapshot?.phase === "needsInstall" || app.snapshot?.phase === "needsApplicationId",
   );
   const screen = $derived<Exclude<Screen, "boot">>(
-    app.view === "settings" ? "settings" : app.view === "chart" ? "chart" : needsSetup ? "setup" : "monitor",
+    app.view === "monitor" || app.view === "log" ? (needsSetup ? "setup" : app.view) : app.view,
   );
   const ready = $derived(startError === null && app.snapshot !== null && app.settings !== null);
   const barScreen = $derived<Screen>(ready ? screen : "boot");
@@ -89,6 +92,15 @@
     }
   });
 
+  function onkeydown(event: KeyboardEvent) {
+    const view = viewForKey(event);
+    if (view === null || !ready || app.setup !== null || event.defaultPrevented) {
+      return;
+    }
+    event.preventDefault();
+    app.view = view;
+  }
+
   function closeOnboarding(outcome: SetupOutcome) {
     const audience = app.setup;
     app.setup = null;
@@ -113,6 +125,8 @@
   }
 </script>
 
+<svelte:window {onkeydown} />
+
 <div class="window">
   <TopBar snapshot={app.snapshot} screen={barScreen} />
   <div class="body">
@@ -130,8 +144,12 @@
         <div class="screen" inert={app.setup !== null}>
           {#if screen === "settings"}
             <Settings />
+          {:else if screen === "columns" && app.settings}
+            <Columns settings={app.settings} />
           {:else if screen === "chart"}
             <ChartRoom />
+          {:else if screen === "log"}
+            <ShipLog />
           {:else if screen === "setup"}
             <Setup />
           {:else}

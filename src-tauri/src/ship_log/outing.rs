@@ -3,6 +3,8 @@ use time::{Duration, OffsetDateTime};
 use crate::model::{Region, StatMode};
 use crate::ship_log::pace;
 
+const REJOINED_WITHIN: Duration = Duration::seconds(90);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Player {
     pub region: Region,
@@ -49,7 +51,8 @@ impl Outing {
     }
 
     pub fn had_begun_by(&self, last_battle_at: Option<i64>) -> bool {
-        last_battle_at.is_some_and(|at| at >= self.began_at.unix_timestamp())
+        let earliest = (self.began_at - REJOINED_WITHIN).unix_timestamp();
+        last_battle_at.is_some_and(|at| at >= earliest)
     }
 
     pub fn may_be_counted(&self, last_battle_at: Option<i64>) -> bool {

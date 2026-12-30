@@ -467,18 +467,28 @@ mod tests {
                 vec!["lost"],
             ),
             (
-                "two waiting, the second begun just after the first",
+                "two waiting, the second begun soon after the first",
                 11,
-                vec![own("first"), finished("second", after(640))],
+                vec![own("first"), finished("second", after(800))],
                 Some(named),
                 vec!["second"],
             ),
             (
-                "one from just before the battle still being played",
+                "one rejoined a minute after Wargaming dated it",
+                11,
+                vec![
+                    finished("first", after(570)),
+                    finished("rejoined", after(657)),
+                ],
+                Some((1, Some("map of rejoined"), "start of rejoined")),
+                vec!["first"],
+            ),
+            (
+                "one from soon before the battle still being played",
                 11,
                 vec![Outing {
                     stage: Stage::Playing,
-                    ..finished("on now", after(640))
+                    ..finished("on now", after(800))
                 }],
                 Some(unnamed),
                 vec!["on now"],

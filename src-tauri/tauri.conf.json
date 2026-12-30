@@ -39,7 +39,7 @@
     "homepage": "https://github.com/SatanshuMishra/crowsnest",
     "category": "Utility",
     "shortDescription": "Private, local-first match monitor for World of Warships",
-    "longDescription": "Crowsnest shows the stats of every player in your World of Warships battle the moment it loads. It runs on your machine, keeps no account, sends no telemetry, and talks only to Wargaming's official API.",
+    "longDescription": "Crowsnest shows the stats of every player in your World of Warships battle the moment it loads. It runs on your machine, keeps no account and sends no telemetry. Its numbers come from Wargaming's official API and wows-numbers.com.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

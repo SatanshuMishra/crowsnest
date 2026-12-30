@@ -4,7 +4,7 @@ Crowsnest is a Tauri 2 and Svelte 5 desktop app for Windows. DESIGN.md holds the
 
 ## Announcing what changed in a release
 
-A first launch opens the Welcome and an update opens What's new, both on the onboarding card, `src/components/Onboarding.svelte`. The Welcome is three pages in `WELCOME` in `src/lib/intro.ts`, written in the present tense under the kicker Welcome aboard, then the appearance steps. `welcomePending` in the player's settings decides it, and the Welcome changes only when the owner asks.
+A first launch opens the Welcome and an update opens What's new, both on the onboarding card, `src/components/Onboarding.svelte`. The Welcome is three pages in `WELCOME` in `src/lib/intro.ts`, written in the present tense under the kicker Welcome aboard, then the appearance steps, then `WELCOME_COLUMNS`, which leads to the Customize columns page. `welcomePending` in the player's settings decides it, and the Welcome changes only when the owner asks.
 
 What's new shows highlights from the releases a player has not seen, at most three cards, newest first, and its last page links to the release notes in Settings, About. The release notes list every change a player can see, so add no other changelog dialog, sheet, banner, popover or toast for that purpose. The owner approved this design as it stands, so reuse it exactly and change its look only when the owner asks.
 
@@ -19,6 +19,7 @@ What's new shows highlights from the releases a player has not seen, at most thr
    - `points`: up to four short lines under the body, for a card that groups several changes to one area.
    - `hero`: `{ kind: "glyphs", icons: ["<icon>"] }` for one glyph tile, drawn in `src/components/ui/Icon.svelte` in its 24 by 24 stroke style. When a real piece of the interface explains the feature better, add a hero kind that renders it, as `palettes` does.
    - `wash`: teal, violet, amber or green, varied so neighbouring pages differ.
+   - `link`: optional, for a feature with a page of its own: `{ label, opens }` adds a button under the text that closes the card and opens that page. Explain the feature in the card and link to it; never rebuild its controls there.
 4. Set `appearanceSteps: false`. Release 1 set it so everyone met the appearance steps once; set it again only when the owner asks for everyone to see them.
 5. Cover the entry in `src/lib/intro.test.ts`, then run `npm test` and `npm run check`.
 6. Look at the card in a browser preview at 1280 by 760 and at the minimum window, 960 by 540, in the dark and light themes.
@@ -31,4 +32,4 @@ What's new shows highlights from the releases a player has not seen, at most thr
 - Never show the app icon or logo in the card.
 - A first launch gets the Welcome and an update gets What's new, never both.
 - The card opens only on the monitor between battles, closes unseen if a battle starts, and returns at the next quiet moment.
-- The appearance steps follow the Welcome pages, and follow the What's new pages only when a release asks for them, in the same card, which widens to `--onboarding-wide-width`. They keep their own two-column layout, options on the left and the full player-table preview on the right; do not fold them into the hero layout.
+- The appearance steps follow the first three Welcome pages, and follow the What's new pages only when a release asks for them, in the same card, which widens to `--onboarding-wide-width`. They keep their own two-column layout, options on the left and the full player-table preview on the right; do not fold them into the hero layout.

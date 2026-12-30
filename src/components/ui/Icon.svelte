@@ -31,7 +31,14 @@
     | "mirror"
     | "ruler"
     | "gauge"
-    | "notes";
+    | "notes"
+    | "ship"
+    | "columns"
+    | "next"
+    | "undo"
+    | "grip"
+    | "up"
+    | "down";
 
   const paths: Record<IconName, string> = {
     settings:
@@ -68,6 +75,13 @@
     ruler: "M3.5 15.5 15.5 3.5l5 5-12 12-5-5Zm3.5-3.5 2 2m1-5 2 2m1-5 2 2",
     gauge: "M4 16a8 8 0 0 1 16 0M12 16l-4.2-3.4",
     notes: "M6.5 3.5h11a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1ZM9 8h6M9 12h6M9 16h3.5",
+    ship: "M2.5 15h19l-2.75 5H5.25L2.5 15Zm4 0v-3.5h11V15m-7.25-3.5v-4h3.5v4M12 7.5V3.5",
+    columns: "M4.5 5h15a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM9.25 5v14m5.5-14v14M3.5 9.5h17",
+    next: "M9 18l6-6-6-6",
+    undo: "M8.5 5 4 9.5 8.5 14M4 9.5h10.5a5.5 5.5 0 0 1 0 11H11",
+    grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
+    up: "M6 15l6-6 6 6",
+    down: "M6 9l6 6 6-6",
   };
 </script>
 

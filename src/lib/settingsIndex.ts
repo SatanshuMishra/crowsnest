@@ -101,6 +101,13 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
     description: "How the team summary combines its players.",
     terms: "mean median weighted average summary",
   },
+  {
+    key: "columns",
+    label: "Columns",
+    section: "appearance",
+    description: "Choose and order the statistics in the player table.",
+    terms: "karma accuracy survival spotting potential planes maximum records class account ship table builder customise customize",
+  },
   ...APPEARANCE_ENTRIES,
   {
     key: "tour",

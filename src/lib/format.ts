@@ -1,22 +1,69 @@
+import { GAME_MAP_NAMES } from "./mapNames";
 import type { Region, ShipClass, StatMode, StatSource } from "./types";
 
 export const MISSING = "–";
 export const THIN_SPACE = String.fromCharCode(0x2009);
+export const MINUS = String.fromCharCode(0x2212);
 
-export type StatKind = "battles" | "winRate" | "personalRating" | "damage" | "frags" | "xp";
+export type StatKind =
+  | "battles"
+  | "winRate"
+  | "personalRating"
+  | "survival"
+  | "damage"
+  | "frags"
+  | "killRatio"
+  | "xp"
+  | "planes"
+  | "spotting"
+  | "potential"
+  | "shipsSpotted"
+  | "capture"
+  | "defence"
+  | "mainAccuracy"
+  | "torpedoAccuracy"
+  | "secondaryAccuracy"
+  | "maxDamage"
+  | "maxFrags"
+  | "maxXp"
+  | "maxPlanes"
+  | "karma"
+  | "communityKarma"
+  | "accountAge";
 
 type Formatter = (value: number | null | undefined) => string;
 
 const WIN_RATE_DECIMALS = 1;
 const FRAGS_DECIMALS = 2;
+const COUNT_DECIMALS = 1;
+const THOUSAND = 1_000;
+const MILLION = 1_000_000;
 
 const DISPLAYED_DECIMALS: Record<StatKind, number> = {
   battles: 0,
   winRate: WIN_RATE_DECIMALS,
   personalRating: 0,
+  survival: WIN_RATE_DECIMALS,
   damage: 0,
   frags: FRAGS_DECIMALS,
+  killRatio: FRAGS_DECIMALS,
   xp: 0,
+  planes: COUNT_DECIMALS,
+  spotting: 0,
+  potential: 0,
+  shipsSpotted: COUNT_DECIMALS,
+  capture: COUNT_DECIMALS,
+  defence: COUNT_DECIMALS,
+  mainAccuracy: WIN_RATE_DECIMALS,
+  torpedoAccuracy: WIN_RATE_DECIMALS,
+  secondaryAccuracy: WIN_RATE_DECIMALS,
+  maxDamage: 0,
+  maxFrags: 0,
+  maxXp: 0,
+  maxPlanes: 0,
+  karma: 0,
+  communityKarma: 0,
+  accountAge: COUNT_DECIMALS,
 };
 
 function isPresent(value: number | null | undefined): value is number {
@@ -35,7 +82,7 @@ export function formatInteger(value: number | null | undefined): string {
   if (!isPresent(value)) {
     return MISSING;
   }
-  const rounded = Math.round(value);
+  const rounded = Math.round(value) || 0;
   const grouped = Math.abs(rounded)
     .toString()
     .replace(/\B(?=(\d{3})+(?!\d))/g, THIN_SPACE);
@@ -50,6 +97,35 @@ export function formatFrags(value: number | null | undefined): string {
   return isPresent(value) ? value.toFixed(FRAGS_DECIMALS) : MISSING;
 }
 
+export function formatCount(value: number | null | undefined): string {
+  return isPresent(value) ? value.toFixed(COUNT_DECIMALS) : MISSING;
+}
+
+export function formatCompact(value: number | null | undefined): string {
+  if (!isPresent(value)) {
+    return MISSING;
+  }
+  if (Math.round(value / THOUSAND) >= THOUSAND) {
+    return `${(value / MILLION).toFixed(2)}M`;
+  }
+  return value >= THOUSAND ? `${Math.round(value / THOUSAND)}k` : formatInteger(value);
+}
+
+export function formatSigned(value: number | null | undefined, text: Formatter = formatInteger): string {
+  if (!isPresent(value)) {
+    return MISSING;
+  }
+  const shown = text(Math.abs(value));
+  if (Number.parseFloat(shown) === 0) {
+    return shown;
+  }
+  return value > 0 ? `+${shown}` : `${MINUS}${shown}`;
+}
+
+export function formatYears(value: number | null | undefined): string {
+  return isPresent(value) ? `${value.toFixed(COUNT_DECIMALS)}${THIN_SPACE}y` : MISSING;
+}
+
 export const formatRating: Formatter = formatInteger;
 export const formatDamage: Formatter = formatInteger;
 export const formatXp: Formatter = formatInteger;
@@ -58,9 +134,27 @@ const STAT_FORMATTERS: Record<StatKind, Formatter> = {
   battles: formatInteger,
   winRate: formatWinRate,
   personalRating: formatRating,
+  survival: formatWinRate,
   damage: formatDamage,
   frags: formatFrags,
+  killRatio: formatFrags,
   xp: formatXp,
+  planes: formatCount,
+  spotting: formatDamage,
+  potential: formatCompact,
+  shipsSpotted: formatCount,
+  capture: formatCount,
+  defence: formatCount,
+  mainAccuracy: formatWinRate,
+  torpedoAccuracy: formatWinRate,
+  secondaryAccuracy: formatWinRate,
+  maxDamage: formatDamage,
+  maxFrags: formatInteger,
+  maxXp: formatXp,
+  maxPlanes: formatInteger,
+  karma: formatInteger,
+  communityKarma: formatSigned,
+  accountAge: formatYears,
 };
 
 export function formatStat(kind: StatKind, value: number | null | undefined): string {
@@ -71,9 +165,27 @@ const TYPICAL_VALUES: Record<StatKind, number> = {
   battles: 1234,
   winRate: 52.3,
   personalRating: 1234,
+  survival: 38.2,
   damage: 45678,
   frags: 0.85,
+  killRatio: 1.42,
   xp: 1234,
+  planes: 3.4,
+  spotting: 23456,
+  potential: 1_234_567,
+  shipsSpotted: 1.8,
+  capture: 12.4,
+  defence: 8.1,
+  mainAccuracy: 31.2,
+  torpedoAccuracy: 7.4,
+  secondaryAccuracy: 24.6,
+  maxDamage: 212345,
+  maxFrags: 7,
+  maxXp: 3456,
+  maxPlanes: 42,
+  karma: 128,
+  communityKarma: 7,
+  accountAge: 8.4,
 };
 
 export function placeholderFor(kind: StatKind): string {
@@ -104,9 +216,14 @@ export function romanNumeral(value: number): string {
 
 export function mapName(displayName: string, mapPath = ""): string {
   const source = displayName.trim() || (mapPath.trim().split("/").pop() ?? "");
+  const known = GAME_MAP_NAMES[source];
+  if (known) {
+    return known;
+  }
   const name = source
     .replace(/^\d+_/, "")
     .replace(/_+/g, " ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/\s+/g, " ")
     .trim();
   return name || MISSING;

@@ -5,6 +5,7 @@ import {
   POINTS_LIMIT,
   RELEASES,
   WELCOME,
+  WELCOME_COLUMNS,
   WELCOME_KICKER,
   WHATS_NEW_KICKER,
   WHATS_NEW_LIMIT,
@@ -26,7 +27,11 @@ import {
 
 const FIRST_STEP_WASH: Wash = "teal";
 
+const LAST_STEP_WASH: Wash = "green";
+
 const STEPS = ["step 1", "step 2", "step 3"];
+
+const NEWEST_CARDS = ["Ship log", "Clan details", "Your own columns"];
 
 function card(title: string, wash: Wash): Feature {
   return { title, body: `${title} on the battle table.`, hero: { kind: "glyphs", icons: ["user"] }, wash };
@@ -35,7 +40,7 @@ function card(title: string, wash: Wash): Feature {
 function laterRelease(highlights: readonly Feature[]): Release {
   return {
     version: INTRO_VERSION + 1,
-    appVersion: "1.11.0",
+    appVersion: "1.12.0",
     appearanceSteps: false,
     highlights,
     notes: [{ title: "Division marks", body: "Players who queued together share a mark." }],
@@ -72,43 +77,36 @@ function neighboursDiffer(washes: readonly Wash[]): boolean {
   return washes.every((wash, index) => index === 0 || wash !== washes[index - 1]);
 }
 
-const EVERY_CARD: readonly Feature[] = [...WELCOME, ...RELEASES.flatMap((release) => release.highlights)];
+const EVERY_CARD: readonly Feature[] = [...WELCOME, WELCOME_COLUMNS, ...RELEASES.flatMap((release) => release.highlights)];
 
 describe("onboardingPages", () => {
-  it("welcomes a new player with three pages about Crowsnest and then the appearance steps", () => {
+  it("welcomes a new player with three pages about Crowsnest, the appearance steps and then their columns", () => {
     const pages = onboardingPages("welcome", null);
-    expect(titles(pages)).toEqual(["The battle table", "This battle", "Chart room", ...STEPS]);
+    expect(titles(pages)).toEqual(["The battle table", "This battle", "Chart room", ...STEPS, "Your own columns"]);
     expect(pages.slice(0, WELCOME.length).every((page) => page.kind === "welcome")).toBe(true);
     expect(titles(onboardingPages("welcome", INTRO_VERSION))).toEqual(titles(pages));
   });
 
   it("describes Crowsnest as it is, never as something now or new", () => {
-    expect(WELCOME.filter((feature) => /\b(now|new)\b/i.test(feature.body))).toEqual([]);
+    expect([...WELCOME, WELCOME_COLUMNS].filter((feature) => /\b(now|new)\b/i.test(feature.body))).toEqual([]);
   });
 
-  it("shows a player who updated from 1.6.0, 1.7.0 or 1.7.2 the three newest cards", () => {
-    const expected = ["Export pictures", "Chart room refinements", "Release notes"];
-    expect(titles(onboardingPages("release", 10))).toEqual(expected);
-    expect(titles(onboardingPages("release", 11))).toEqual(expected);
-    expect(titles(onboardingPages("release", 12))).toEqual(expected);
+  it("shows a player who updated from 1.10.0 or anything older the three 1.11.0 cards, ending with the columns", () => {
+    expect(titles(onboardingPages("release", 15))).toEqual(NEWEST_CARDS);
+    expect(titles(onboardingPages("release", 12))).toEqual(NEWEST_CARDS);
+    expect(titles(onboardingPages("release", 1))).toEqual(NEWEST_CARDS);
   });
 
-  it("shows a player who updated from 1.8.0 the 1.10.0 and 1.9.0 cards", () => {
-    expect(titles(onboardingPages("release", 13))).toEqual(["Export pictures", "Chart room refinements"]);
+  it("adds the appearance steps for a player who saw no release", () => {
+    expect(titles(onboardingPages("release", null))).toEqual([...NEWEST_CARDS, ...STEPS]);
+    expect(titles(onboardingPages("release", 0))).toEqual([...NEWEST_CARDS, ...STEPS]);
   });
 
-  it("shows a player who updated from 1.9.0 the picture export card alone", () => {
-    expect(titles(onboardingPages("release", 14))).toEqual(["Export pictures"]);
-  });
-
-  it("shows a player who saw no release the three newest cards and then the appearance steps", () => {
-    const expected = ["Export pictures", "Chart room refinements", "Release notes", ...STEPS];
-    expect(titles(onboardingPages("release", null))).toEqual(expected);
-    expect(titles(onboardingPages("release", 0))).toEqual(expected);
-  });
-
-  it("shows a player who saw the first release the same three cards without the appearance steps", () => {
-    expect(titles(onboardingPages("release", 1))).toEqual(["Export pictures", "Chart room refinements", "Release notes"]);
+  it("links to Customize columns from the columns page of the Welcome and of What’s new alone", () => {
+    const linked = (pages: readonly Page[]) =>
+      pages.flatMap((page) => (page.kind !== "appearance" && page.feature.link ? [[page.feature.title, page.feature.link.opens]] : []));
+    expect(linked(onboardingPages("welcome", null))).toEqual([["Your own columns", "columns"]]);
+    expect(linked(onboardingPages("release", 15))).toEqual([["Your own columns", "columns"]]);
   });
 
   it("shows every What’s new page as a card from a release", () => {
@@ -129,7 +127,7 @@ describe("onboardingPages", () => {
     expect(titles(onboardingPages("release", 11, [...RELEASES, TWO_CARDS]))).toEqual([
       "Division marks",
       "Ship notes",
-      "Export pictures",
+      "Ship log",
     ]);
   });
 
@@ -140,7 +138,7 @@ describe("onboardingPages", () => {
 });
 
 describe("WELCOME and RELEASES", () => {
-  it("keeps the release numbers players already saved and ends at release 15", () => {
+  it("keeps the release numbers players already saved and ends at release 16", () => {
     expect(RELEASES.map((release) => [release.version, release.appVersion])).toEqual([
       [1, "1.1.0"],
       [2, "1.2.0"],
@@ -153,8 +151,9 @@ describe("WELCOME and RELEASES", () => {
       [13, "1.8.0"],
       [14, "1.9.0"],
       [15, "1.10.0"],
+      [16, "1.11.0"],
     ]);
-    expect(INTRO_VERSION).toBe(15);
+    expect(INTRO_VERSION).toBe(16);
     expect(INTRO_VERSION).toBe(RELEASES.at(-1)?.version);
   });
 
@@ -195,6 +194,7 @@ describe("WELCOME and RELEASES", () => {
       true,
     );
     expect(WELCOME.at(-1)?.wash).not.toBe(FIRST_STEP_WASH);
+    expect(WELCOME_COLUMNS.wash).not.toBe(LAST_STEP_WASH);
   });
 
   it("points the release that ships the release notes at them with the notes glyph", () => {
@@ -212,13 +212,27 @@ describe("WELCOME and RELEASES", () => {
   });
 
   it("gives 1.10.0 one picture export card and a note for each change", () => {
-    const newest = RELEASES.at(-1);
-    expect(newest?.appVersion).toBe("1.10.0");
-    expect(newest?.appearanceSteps).toBe(false);
-    expect(newest?.highlights.map((feature) => [feature.title, feature.hero])).toEqual([
+    const exportRelease = RELEASES.find((release) => release.appVersion === "1.10.0");
+    expect(exportRelease?.highlights.map((feature) => [feature.title, feature.hero])).toEqual([
       ["Export pictures", { kind: "glyphs", icons: ["download"] }],
     ]);
-    expect(newest?.notes.map((note) => note.title)).toEqual(["Export pictures", "Clearer picks", "Open a code"]);
+    expect(exportRelease?.notes.map((note) => note.title)).toEqual(["Export pictures", "Clearer picks", "Open a code"]);
+  });
+
+  it("gives 1.11.0 a card for each new area and a note for each change", () => {
+    const newest = RELEASES.at(-1);
+    expect(newest?.appVersion).toBe("1.11.0");
+    expect(newest?.appearanceSteps).toBe(false);
+    expect(newest?.highlights.map((feature) => feature.title)).toEqual(NEWEST_CARDS);
+    expect(newest?.notes.map((note) => note.title)).toEqual([
+      "Ship log",
+      "Clan details",
+      "Choose your columns",
+      "More statistics",
+      "Community karma",
+      "Sort the table",
+      "Page shortcuts",
+    ]);
   });
 });
 
@@ -287,10 +301,8 @@ describe("notesLinkOn", () => {
   }
 
   it("links to the release notes from the last What’s new card alone", () => {
-    expect(linkedPages(onboardingPages("release", 1))).toEqual([false, false, true]);
-    expect(linkedPages(onboardingPages("release", 11))).toEqual([false, false, true]);
-    expect(linkedPages(onboardingPages("release", 13))).toEqual([false, true]);
-    expect(linkedPages(onboardingPages("release", 14))).toEqual([true]);
+    expect(linkedPages(onboardingPages("release", 15))).toEqual([false, false, true]);
+    expect(linkedPages(onboardingPages("release", INTRO_VERSION, [...RELEASES, TWO_CARDS]))).toEqual([false, true]);
   });
 
   it("keeps the link on the last card when the appearance steps follow", () => {
@@ -310,8 +322,9 @@ describe("notesLinkOn", () => {
 });
 
 describe("releaseNotes", () => {
-  it("lists every release newest first, starting with 1.10.0", () => {
+  it("lists every release newest first, starting with 1.11.0", () => {
     expect(releaseNotes().map((release) => release.appVersion)).toEqual([
+      "1.11.0",
       "1.10.0",
       "1.9.0",
       "1.8.0",
@@ -324,7 +337,7 @@ describe("releaseNotes", () => {
       "1.2.0",
       "1.1.0",
     ]);
-    expect(releaseNotes()[1]?.notes.map((note) => note.title)).toEqual([
+    expect(releaseNotes()[2]?.notes.map((note) => note.title)).toEqual([
       "Export several plans",
       "Open several codes",
       "Flip in place",
@@ -333,7 +346,7 @@ describe("releaseNotes", () => {
       "Select off map",
       "Ink ring",
     ]);
-    expect(releaseNotes()[2]?.notes.map((note) => note.title)).toEqual(["Release notes", "Shorter What’s new"]);
+    expect(releaseNotes()[3]?.notes.map((note) => note.title)).toEqual(["Release notes", "Shorter What’s new"]);
   });
 
   it("keeps changes that never had a card", () => {
@@ -343,7 +356,7 @@ describe("releaseNotes", () => {
 
   it("leaves out a release with nothing to note", () => {
     const silent: Release = { ...NOTES_ONLY, notes: [] };
-    expect(releaseNotes([...RELEASES, silent])[0]?.appVersion).toBe("1.10.0");
+    expect(releaseNotes([...RELEASES, silent])[0]?.appVersion).toBe("1.11.0");
   });
 });
 
@@ -378,17 +391,17 @@ describe("introInterrupted", () => {
 describe("setupToast", () => {
   it("confirms a changed look", () => {
     const pointsToSettings = { title: "Appearance saved", body: "Change it any time in Settings, Appearance." };
-    expect(setupToast("release", { changed: true, openNotes: false })).toEqual(pointsToSettings);
-    expect(setupToast("welcome", { changed: true, openNotes: false })).toEqual(pointsToSettings);
-    expect(setupToast("release", { changed: true, openNotes: true })).toEqual(pointsToSettings);
-    expect(setupToast("tour", { changed: true, openNotes: false })?.body).toBe(
+    expect(setupToast("release", { changed: true, opens: null })).toEqual(pointsToSettings);
+    expect(setupToast("welcome", { changed: true, opens: null })).toEqual(pointsToSettings);
+    expect(setupToast("release", { changed: true, opens: "notes" })).toEqual(pointsToSettings);
+    expect(setupToast("tour", { changed: true, opens: null })?.body).toBe(
       "The player table now uses your new look.",
     );
   });
 
   it("stays quiet when nothing changed", () => {
-    expect(setupToast("welcome", { changed: false, openNotes: false })).toBeNull();
-    expect(setupToast("release", { changed: false, openNotes: true })).toBeNull();
-    expect(setupToast("tour", { changed: false, openNotes: false })).toBeNull();
+    expect(setupToast("welcome", { changed: false, opens: null })).toBeNull();
+    expect(setupToast("release", { changed: false, opens: "notes" })).toBeNull();
+    expect(setupToast("tour", { changed: false, opens: null })).toBeNull();
   });
 });

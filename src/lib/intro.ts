@@ -9,12 +9,20 @@ export type Wash = "teal" | "violet" | "amber" | "green";
 
 export type Hero = { kind: "palettes" } | { kind: "glyphs"; icons: readonly IconName[] };
 
+export type Destination = "notes" | "columns";
+
+export interface FeatureLink {
+  label: string;
+  opens: Destination;
+}
+
 export interface Feature {
   title: string;
   body: string;
   hero: Hero;
   wash: Wash;
   points?: readonly string[];
+  link?: FeatureLink;
 }
 
 export interface Note {
@@ -42,7 +50,7 @@ export type Page =
 
 export interface SetupOutcome {
   changed: boolean;
-  openNotes: boolean;
+  opens: Destination | null;
 }
 
 export const WELCOME_KICKER = "Welcome aboard";
@@ -52,6 +60,8 @@ export const WHATS_NEW_KICKER = "What’s new";
 export const WHATS_NEW_LIMIT = 3;
 
 export const POINTS_LIMIT = 4;
+
+const CUSTOMIZE_COLUMNS: FeatureLink = { label: "Customize columns", opens: "columns" };
 
 export const WELCOME: readonly Feature[] = [
   {
@@ -73,6 +83,19 @@ export const WELCOME: readonly Feature[] = [
     wash: "amber",
   },
 ];
+
+export const WELCOME_COLUMNS: Feature = {
+  title: "Your own columns",
+  body: "Choose which statistics the battle table shows, and in which order. Change them at any time in Settings, Appearance.",
+  hero: { kind: "glyphs", icons: ["columns"] },
+  wash: "amber",
+  points: [
+    "Up to eight at once, for the ship, its type or the whole account",
+    "Presets to start from",
+    "A plain explanation of each one when you point at it",
+  ],
+  link: CUSTOMIZE_COLUMNS,
+};
 
 export const RELEASES: readonly Release[] = [
   {
@@ -401,6 +424,72 @@ export const RELEASES: readonly Release[] = [
       },
     ],
   },
+  {
+    version: 16,
+    appVersion: "1.11.0",
+    appearanceSteps: false,
+    highlights: [
+      {
+        title: "Ship log",
+        body: "Open the ship button in the title bar for a full page about the ship you are playing.",
+        hero: { kind: "glyphs", icons: ["ship"] },
+        wash: "teal",
+        points: [
+          "Your averages, records and weapon accuracy in that ship",
+          "Your numbers against your whole account",
+          "Each battle added a few minutes after it ends",
+        ],
+      },
+      {
+        title: "Clan details",
+        body: "Click any clan tag to see the clan, its average statistics and every member.",
+        hero: { kind: "glyphs", icons: ["users"] },
+        wash: "violet",
+      },
+      {
+        title: "Your own columns",
+        body: "Choose which statistics the battle table shows, and sort both teams by any of them.",
+        hero: { kind: "glyphs", icons: ["columns"] },
+        wash: "amber",
+        points: [
+          "Up to eight at once, in the order you like",
+          "More to choose from, such as karma, accuracy and records",
+          "Click a column heading to sort, and again to flip the order",
+        ],
+        link: CUSTOMIZE_COLUMNS,
+      },
+    ],
+    notes: [
+      {
+        title: "Ship log",
+        body: "The ship button in the title bar opens a page about the ship you are playing, with your averages, records, weapon accuracy and latest battles, updated a few minutes after each battle ends.",
+      },
+      {
+        title: "Clan details",
+        body: "Click a clan tag in the battle table to see the clan’s description, average statistics and members, with a personal rating for each member who shares their statistics.",
+      },
+      {
+        title: "Choose your columns",
+        body: "Customize columns in Settings, Appearance sets which statistics the battle table shows, up to eight, in any order and with presets to start from.",
+      },
+      {
+        title: "More statistics",
+        body: "Columns can now show karma, spotting damage, potential damage, accuracy, records and more, for the ship, for every ship of that type or for the whole account.",
+      },
+      {
+        title: "Community karma",
+        body: "The Community karma column shows votes from wows-karma.com, a fan website that Crowsnest contacts only while you show that column.",
+      },
+      {
+        title: "Sort the table",
+        body: "Click a column heading in the battle table to sort both teams by it, and again to flip the order. The sort stays for every battle until you press Reset sort in the title bar.",
+      },
+      {
+        title: "Page shortcuts",
+        body: "Press Ctrl+1 to Ctrl+4 for the battle table, the Ship log, the Chart room and Settings.",
+      },
+    ],
+  },
 ];
 
 export const INTRO_VERSION = RELEASES[RELEASES.length - 1]?.version ?? 0;
@@ -439,7 +528,7 @@ export function onboardingPages(
     return appearancePages();
   }
   if (audience === "welcome") {
-    return [...welcomePages(), ...appearancePages()];
+    return [...welcomePages(), ...appearancePages(), { kind: "welcome", feature: WELCOME_COLUMNS }];
   }
   const unseen = releases.filter((release) => release.version > (introSeen ?? 0));
   const highlights = whatsNewPages(unseen);

@@ -9,11 +9,14 @@ import {
   statModeName,
   MISSING,
   THIN_SPACE,
+  MINUS,
   displayedValue,
+  formatCompact,
   formatDamage,
   formatFrags,
   formatInteger,
   formatRating,
+  formatSigned,
   formatStat,
   formatWinRate,
   formatXp,
@@ -69,11 +72,30 @@ describe("stat formatters", () => {
     expect(formatFrags(null)).toBe(MISSING);
   });
 
+  it("shortens large totals to thousands and millions", () => {
+    expect(formatCompact(1_234_567)).toBe("1.23M");
+    expect(formatCompact(999_500)).toBe("1.00M");
+    expect(formatCompact(999_499)).toBe("999k");
+    expect(formatCompact(1000)).toBe("1k");
+    expect(formatCompact(999)).toBe("999");
+    expect(formatCompact(null)).toBe(MISSING);
+  });
+
+  it("signs a gain and a loss but not a value shown as zero", () => {
+    expect(formatSigned(7)).toBe("+7");
+    expect(formatSigned(-1234)).toBe(grouped(`${MINUS}1 234`));
+    expect(formatSigned(-0.04, formatWinRate)).toBe("0.0%");
+    expect(formatSigned(null)).toBe(MISSING);
+  });
+
   it("dispatches by kind", () => {
     expect(formatStat("battles", 2500)).toBe(grouped("2 500"));
     expect(formatStat("winRate", 55.55)).toBe("55.5%");
     expect(formatStat("frags", 0.5)).toBe("0.50");
     expect(formatStat("damage", null)).toBe(MISSING);
+    expect(formatStat("shipsSpotted", 1.84)).toBe("1.8");
+    expect(formatStat("communityKarma", 7)).toBe("+7");
+    expect(formatStat("accountAge", 8.44)).toBe(grouped("8.4 y"));
   });
 
   it("offers a placeholder as wide as a typical value", () => {
@@ -116,15 +138,14 @@ describe("romanNumeral", () => {
 });
 
 describe("mapName", () => {
-  it("strips the number prefix and turns underscores into spaces", () => {
-    expect(mapName("38_Canada")).toBe("Canada");
-    expect(mapName("17_NA_fault_line")).toBe("NA fault line");
-    expect(mapName("50_Gold_harbor")).toBe("Gold harbor");
-  });
-
-  it("falls back to the map path when the display name is empty", () => {
-    expect(mapName("", "spaces/38_Canada")).toBe("Canada");
-    expect(mapName("  ", "")).toBe(MISSING);
+  it.each([
+    ["the name players see in the game", "56_AngelWings", "", "Sunset Isles"],
+    ["that name also when only the map path is known", "", "spaces/38_Canada", "Shatter"],
+    ["a readable form of a map newer than this version", "99_Gold_harbor", "", "Gold harbor"],
+    ["the words of a new map written as one", "98_FrozenBay", "", "Frozen Bay"],
+    ["nothing for a battle with no map", "  ", "", MISSING],
+  ])("gives %s", (_, displayName, path, expected) => {
+    expect(mapName(displayName, path)).toBe(expected);
   });
 });
 

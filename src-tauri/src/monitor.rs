@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::stream::{self, StreamExt};
+use reqwest::Url;
+use reqwest::redirect::Policy;
+use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
@@ -15,18 +18,23 @@ use crate::arena::watch::{ArenaEvent, ArenaWatcher};
 use crate::captain::catalog::SkillCatalogs;
 use crate::captain::impact::SkillImpacts;
 use crate::captain::loadout::{self, CaptainReader};
+use crate::clan::{CLAN_RATINGS_EVENT, ClanDesk, ClanReport, ClanSources};
 use crate::game::{config, install};
+use crate::karma::{self, COMMUNITY_KARMA_COLUMN};
 use crate::model::{
-    ArenaInfo, ArenaVehicle, Battle, CaptainImpacts, CaptainReport, GameInstall, InstallSource,
-    Notice, NoticeLevel, Phase, Player, PlayerStats, Region, ShipStatsState, SkillCatalog,
-    Snapshot, StatLine, StatMode, StatSource, Team, Totals,
+    ArenaInfo, ArenaVehicle, Battle, CaptainImpacts, CaptainReport, Details, GameInstall,
+    InstallSource, KarmaState, Notice, NoticeLevel, Phase, Player, PlayerStats, Region, Relation,
+    ShipClass, ShipStatsState, SkillCatalog, Snapshot, StatLine, StatMode, StatSource, Team,
+    Totals,
 };
 use crate::modes;
 use crate::rating::expected::ExpectedValues;
 use crate::rating::pr;
 use crate::settings::Settings;
+use crate::ship_log::{References, SHIP_LOG_EVENT, ShipLog, ShipLogger, Sortie, Sources};
 use crate::wg::catalog::ShipCatalog;
-use crate::wg::client::{AccountRecord, ShipRecord, WgClient, WgError};
+use crate::wg::client::{AccountRecord, ClanBadge, ShipRecord, WgClient, WgError};
+use crate::wg::profile::{self, KARMA_COLUMN};
 
 mod answers;
 mod cache;
@@ -40,8 +48,9 @@ use report::{Gaps, Tally};
 
 pub const SNAPSHOT_EVENT: &str = "snapshot";
 const SHIP_STATS_CONCURRENCY: usize = 4;
+const KARMA_CONCURRENCY: usize = 6;
 const EXPECTED_VALUES_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-const EXPECTED_VALUES_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+const REFERENCE_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 const SUPERVISE_INTERVAL: Duration = Duration::from_secs(5);
 const INSTALL_CHECK_EVERY: u64 = 12;
 const DIVISION_RETRY: Duration = Duration::from_secs(3);
@@ -52,22 +61,51 @@ pub fn http_client() -> reqwest::Client {
         .user_agent(concat!("Crowsnest/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(5))
+        .https_only(true)
+        .referer(false)
+        .redirect(redirects_within_one_site())
         .build()
         .unwrap_or_default()
+}
+
+fn redirects_within_one_site() -> Policy {
+    Policy::custom(|attempt| {
+        let previous = attempt.previous();
+        let same_site = previous.last().and_then(Url::host_str) == attempt.url().host_str();
+        if same_site && previous.len() <= MAX_REDIRECTS {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
 }
 
 #[derive(Default)]
 struct CatalogCache {
     game_version: Option<String>,
     ships: ShipCatalog,
+    fell_short_at: Option<Instant>,
 }
 
 impl CatalogCache {
-    fn after_load(catalog: ShipCatalog, game_version: &str) -> CatalogCache {
+    fn after_load(catalog: ShipCatalog, game_version: &str, now: Instant) -> CatalogCache {
         CatalogCache {
             game_version: (!catalog.is_stale()).then(|| game_version.to_owned()),
+            fell_short_at: catalog.is_stale().then_some(now),
             ships: catalog,
         }
+    }
+
+    fn after_failure(self, now: Instant) -> CatalogCache {
+        CatalogCache {
+            fell_short_at: Some(now),
+            ..self
+        }
+    }
+
+    fn fell_short_lately(&self, now: Instant) -> bool {
+        self.fell_short_at
+            .is_some_and(|at| now.duration_since(at) < REFERENCE_RETRY_AFTER)
     }
 }
 
@@ -90,7 +128,7 @@ fn expected_plan(cache: &ExpectedCache, now: Instant) -> ExpectedPlan {
         ExpectedCache::Loaded { at, .. } if now.duration_since(*at) < EXPECTED_VALUES_MAX_AGE => {
             ExpectedPlan::Reuse
         }
-        ExpectedCache::Failed { at } if now.duration_since(*at) < EXPECTED_VALUES_RETRY_AFTER => {
+        ExpectedCache::Failed { at } if now.duration_since(*at) < REFERENCE_RETRY_AFTER => {
             ExpectedPlan::SkipAfterFailure
         }
         _ => ExpectedPlan::Download,
@@ -127,6 +165,8 @@ struct Shared {
     client: Mutex<Option<SharedClient>>,
     catalog: tokio::sync::Mutex<CatalogCache>,
     expected: tokio::sync::Mutex<ExpectedCache>,
+    ship_log: ShipLogger,
+    clans: ClanDesk,
 }
 
 struct BattleLoad {
@@ -160,6 +200,100 @@ struct Progress {
     budget: Budget,
     tally: Tally,
     gaps: Gaps,
+    karmas: Karmas,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KarmaKind {
+    Game,
+    Community,
+}
+
+impl KarmaKind {
+    const ALL: [KarmaKind; 2] = [KarmaKind::Game, KarmaKind::Community];
+
+    fn column(self) -> &'static str {
+        match self {
+            KarmaKind::Game => KARMA_COLUMN,
+            KarmaKind::Community => COMMUNITY_KARMA_COLUMN,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Score {
+    Asked,
+    Answered(Option<i64>),
+    Failed,
+}
+
+#[derive(Default)]
+struct Scores(HashMap<u64, Score>);
+
+impl Scores {
+    fn due(&self, ids: &BTreeSet<u64>, scope: Scope) -> Vec<u64> {
+        ids.iter()
+            .copied()
+            .filter(|id| match self.0.get(id) {
+                None => true,
+                Some(Score::Failed) => scope == Scope::Refresh,
+                Some(Score::Asked | Score::Answered(_)) => false,
+            })
+            .collect()
+    }
+
+    fn marking(self, ids: &[u64], score: impl Fn(u64) -> Score) -> Scores {
+        let marked = ids.iter().map(|id| (*id, score(*id)));
+        Scores(self.0.into_iter().chain(marked).collect())
+    }
+
+    fn of(&self, account_id: u64) -> Option<i64> {
+        match self.0.get(&account_id) {
+            Some(Score::Answered(score)) => *score,
+            _ => None,
+        }
+    }
+
+    fn state(&self, wanted: bool, finding_players: bool) -> KarmaState {
+        let any = |matches: fn(&Score) -> bool| self.0.values().any(matches);
+        if !wanted {
+            KarmaState::Off
+        } else if any(|score| *score == Score::Asked) || (self.0.is_empty() && finding_players) {
+            KarmaState::Pending
+        } else if any(|score| matches!(score, Score::Answered(_))) {
+            KarmaState::Ready
+        } else {
+            KarmaState::Unavailable
+        }
+    }
+}
+
+#[derive(Default)]
+struct Karmas {
+    game: Scores,
+    community: Scores,
+}
+
+impl Karmas {
+    fn scores(&self, kind: KarmaKind) -> &Scores {
+        match kind {
+            KarmaKind::Game => &self.game,
+            KarmaKind::Community => &self.community,
+        }
+    }
+
+    fn marking(self, kind: KarmaKind, ids: &[u64], score: impl Fn(u64) -> Score) -> Karmas {
+        match kind {
+            KarmaKind::Game => Karmas {
+                game: self.game.marking(ids, score),
+                ..self
+            },
+            KarmaKind::Community => Karmas {
+                community: self.community.marking(ids, score),
+                ..self
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,8 +388,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Monitor {
-    pub fn new(app: AppHandle, cache_dir: PathBuf, settings: Settings) -> Monitor {
+    pub fn new(
+        app: AppHandle,
+        cache_dir: PathBuf,
+        ship_log_dir: PathBuf,
+        settings: Settings,
+    ) -> Monitor {
         Monitor(Arc::new(Shared {
+            ship_log: ShipLogger::new(ship_log_dir, sending(&app, SHIP_LOG_EVENT)),
+            clans: ClanDesk::new(sending(&app, CLAN_RATINGS_EVENT)),
             app,
             http: http_client(),
             cache_dir,
@@ -301,17 +442,33 @@ impl Monitor {
         self.0.generation.fetch_add(1, Ordering::SeqCst);
         self.0.battle_live.store(false, Ordering::SeqCst);
         self.abort_load();
+        self.0.ship_log.forget();
 
         let monitor = self.clone();
         tauri::async_runtime::spawn_blocking(move || monitor.attach(settings, attachment));
     }
 
     pub fn apply_settings(&self, settings: Settings) {
-        if needs_reattach(&self.settings(), &settings) {
+        let current = self.settings();
+        if needs_reattach(&current, &settings) {
             self.reconfigure(settings);
-        } else {
-            *lock(&self.0.settings) = settings;
+            return;
         }
+        let karma_toggled = KarmaKind::ALL
+            .into_iter()
+            .any(|kind| current.shows(kind.column()) != settings.shows(kind.column()));
+        *lock(&self.0.settings) = settings;
+        if karma_toggled {
+            self.show_karma();
+        }
+    }
+
+    fn show_karma(&self) {
+        let Some(load) = self.current_load() else {
+            return;
+        };
+        self.ask_karma(&load, Scope::Automatic);
+        self.commit(&load, |progress| progress);
     }
 
     pub fn refresh(&self) {
@@ -563,9 +720,11 @@ impl Monitor {
                 } else if !was_live {
                     self.resume();
                 }
+                self.log_sortie();
             }
             ArenaEvent::Ended => {
                 self.0.battle_live.store(false, Ordering::SeqCst);
+                self.0.ship_log.battle_ended();
                 match self.current_load() {
                     Some(load) => {
                         self.commit(&load, |progress| progress);
@@ -578,6 +737,94 @@ impl Monitor {
                 }
             }
         }
+    }
+
+    fn log_sortie(&self) {
+        let Some(load) = self.current_load() else {
+            return;
+        };
+        if let Some(sortie) = sortie_of(&load.arena, load.planned) {
+            let ship_id = sortie.ship_id;
+            self.0
+                .ship_log
+                .battle_started(sortie, self.log_sources(&load, ship_id));
+        }
+    }
+
+    fn log_client(&self, load: &BattleLoad) -> WgClient {
+        let settings = self.settings();
+        let install = lock(&self.0.snapshot).install.clone();
+        let (region, _) = resolved_region(install.as_ref(), &settings);
+        settings.effective_application_id().map_or_else(
+            || load.client.clone(),
+            |application_id| self.client_for(region.unwrap_or(Region::Eu), application_id),
+        )
+    }
+
+    fn log_sources(&self, load: &BattleLoad, ship_id: u64) -> Sources {
+        let monitor = self.clone();
+        let client = self.log_client(load);
+        let game_version = load.arena.client_version.clone();
+        Sources {
+            client: client.clone(),
+            references: Arc::new(move || {
+                let monitor = monitor.clone();
+                let client = client.clone();
+                let game_version = game_version.clone();
+                Box::pin(async move {
+                    let sailed = [ship_id];
+                    let (catalog, (expected, _)) = futures::join!(
+                        monitor.ships_at_hand(&client, &game_version, &sailed),
+                        monitor.expected_values()
+                    );
+                    References { catalog, expected }
+                })
+            }),
+            battle_loading: self.battle_loading(),
+        }
+    }
+
+    fn battle_loading(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let monitor = self.clone();
+        Arc::new(move || {
+            monitor
+                .current_load()
+                .is_some_and(|load| lock(&load.progress).loading())
+        })
+    }
+
+    pub fn ship_log(&self) -> ShipLog {
+        self.0.ship_log.log()
+    }
+
+    pub fn refresh_ship_log(&self) {
+        let (Some(load), Some(ship_id)) = (self.current_load(), self.0.ship_log.ship_id()) else {
+            return;
+        };
+        self.0.ship_log.refresh(self.log_sources(&load, ship_id));
+    }
+
+    pub async fn clan_report(
+        &self,
+        clan_id: u64,
+        region: Region,
+        visit: u64,
+    ) -> Result<ClanReport, String> {
+        let application_id = self
+            .settings()
+            .effective_application_id()
+            .ok_or(NO_APPLICATION_ID)?;
+        let (expected, _) = self.expected_values().await;
+        let sources = ClanSources {
+            client: self.client_for(region, application_id),
+            expected,
+            battle_loading: self.battle_loading(),
+        };
+        self.0.clans.report(clan_id, visit, sources).await
+    }
+
+    pub fn leave_clan(&self, visit: u64) {
+        self.0.clans.leave(visit);
     }
 
     fn begin_battle(&self, arena: ArenaInfo) {
@@ -912,10 +1159,99 @@ impl Monitor {
 
     async fn pass(&self, load: &BattleLoad, scope: Scope) {
         self.ask_names(load, scope).await;
+        self.ask_karma(load, scope);
         futures::join!(self.ask_clans(load, scope), async {
             self.ask_accounts(load, scope).await;
             self.ask_ships(load, scope).await;
         });
+    }
+
+    fn ask_karma(&self, load: &BattleLoad, scope: Scope) {
+        let settings = self.settings();
+        let Some(load) = self
+            .current_load()
+            .filter(|current| current.generation == load.generation)
+        else {
+            return;
+        };
+        for kind in KarmaKind::ALL {
+            if !settings.shows(kind.column()) {
+                continue;
+            }
+            let ids = self.claim_scores(&load, kind, scope);
+            if ids.is_empty() {
+                continue;
+            }
+            let (monitor, load) = (self.clone(), Arc::clone(&load));
+            tauri::async_runtime::spawn(async move {
+                match kind {
+                    KarmaKind::Game => monitor.ask_game_karma(&load, ids).await,
+                    KarmaKind::Community => monitor.ask_community_karma(&load, ids).await,
+                }
+            });
+        }
+    }
+
+    async fn ask_game_karma(&self, load: &BattleLoad, ids: Vec<u64>) {
+        let (players, region) = (ids.len(), load.client.region());
+        let failures: Vec<WgError> = stream::iter(ids)
+            .take_while(|_| std::future::ready(self.is_current(load.generation)))
+            .map(|id| async move { (id, profile::karma(&self.0.http, region, id).await) })
+            .buffer_unordered(KARMA_CONCURRENCY)
+            .filter_map(|(id, outcome)| {
+                let score = match &outcome {
+                    Ok(karma) => Score::Answered(*karma),
+                    Err(_) => Score::Failed,
+                };
+                self.mark_scores(load, KarmaKind::Game, &[id], |_| score);
+                std::future::ready(outcome.err())
+            })
+            .collect()
+            .await;
+        if let Some(error) = failures.first() {
+            let missing = failures.len();
+            log::warn!("karma unavailable for {missing} of {players} players: {error}");
+        }
+    }
+
+    async fn ask_community_karma(&self, load: &BattleLoad, ids: Vec<u64>) {
+        let outcome = karma::look_up(&self.0.http, load.client.region(), &ids).await;
+        if let Err(error) = &outcome {
+            log::warn!("community karma unavailable: {error}");
+        }
+        self.mark_scores(load, KarmaKind::Community, &ids, |id| match &outcome {
+            Ok(votes) => Score::Answered(votes.get(&id).copied().flatten()),
+            Err(_) => Score::Failed,
+        });
+    }
+
+    fn mark_scores(
+        &self,
+        load: &BattleLoad,
+        kind: KarmaKind,
+        ids: &[u64],
+        score: impl Fn(u64) -> Score,
+    ) {
+        self.commit(load, |progress| Progress {
+            karmas: progress.karmas.marking(kind, ids, score),
+            ..progress
+        });
+    }
+
+    fn claim_scores(&self, load: &BattleLoad, kind: KarmaKind, scope: Scope) -> Vec<u64> {
+        let shown = shown_account_ids(self.snapshot().battle.as_ref());
+        let mut progress = lock(&load.progress);
+        let players: BTreeSet<u64> = progress.answers.known_ids().chain(shown).collect();
+        let ids = progress.karmas.scores(kind).due(&players, scope);
+        if !ids.is_empty() {
+            let current = std::mem::take(&mut *progress);
+            let asked = Progress {
+                karmas: current.karmas.marking(kind, &ids, |_| Score::Asked),
+                ..current
+            };
+            *progress = self.show(load, asked);
+        }
+        ids
     }
 
     async fn ask_names(&self, load: &BattleLoad, scope: Scope) {
@@ -954,14 +1290,14 @@ impl Monitor {
         if ids.is_empty() {
             return;
         }
-        let outcome = load.client.clan_tags(&ids).await;
+        let outcome = load.client.clan_badges(&ids).await;
         let failure = failure_of(&outcome, "clan tags");
         self.answer(load, failure, |answers| answers.with_clans(&ids, outcome));
     }
 
     async fn ask_ships(&self, load: &BattleLoad, scope: Scope) {
         let mode = lock(&load.progress).answers.source(load.planned).mode;
-        let blocks = modes::splits(mode).blocks();
+        let blocks = modes::splits(mode).ship_request();
         let blocks = blocks.as_slice();
         let ids = self.claim(load, |answers, budget| {
             heal::claim_each(answers.ships_wanted(scope), scope, budget)
@@ -1055,6 +1391,10 @@ impl Monitor {
         let answers = &progress.answers;
         let source = answers.source(load.planned);
         let expected = rated_against(source, progress.expected.as_ref());
+        let settings = self.settings();
+        let wanted = |kind: KarmaKind| settings.shows(kind.column());
+        let scores = |kind| wanted(kind).then(|| progress.karmas.scores(kind));
+        let (game, community) = (scores(KarmaKind::Game), scores(KarmaKind::Community));
         let region = load.client.region();
         let now = Instant::now();
         let humans: Vec<(&ArenaVehicle, Standing, CacheKey)> = load
@@ -1079,7 +1419,10 @@ impl Monitor {
                     };
                     let row = match cached {
                         Some(stats) => (stats, true),
-                        None => (answers.row(vehicle, expected, source.mode), false),
+                        None => (
+                            answers.row(vehicle, expected, source.mode, &progress.catalog),
+                            false,
+                        ),
                     };
                     (vehicle.name.as_str(), row)
                 })
@@ -1111,11 +1454,23 @@ impl Monitor {
                 expected,
                 |vehicle| {
                     rows.get(vehicle.name.as_str())
-                        .map_or(PlayerStats::Bot, |(stats, _)| stats.clone())
+                        .map_or(PlayerStats::Bot, |(stats, _)| {
+                            with_karma(stats.clone(), game, community)
+                        })
                 },
             ),
             &answers.roster,
         );
+        let finding_players = progress.loading() || progress.healing;
+        let state = |kind| {
+            let scores = progress.karmas.scores(kind);
+            scores.state(wanted(kind), finding_players)
+        };
+        let battle = Battle {
+            karma: state(KarmaKind::Game),
+            community_karma: state(KarmaKind::Community),
+            ..battle
+        };
         View { battle, gaps }
     }
 
@@ -1127,13 +1482,32 @@ impl Monitor {
         }
         match ShipCatalog::load(&self.0.cache_dir, client, game_version, required).await {
             Ok(catalog) => {
-                *cached = CatalogCache::after_load(catalog.clone(), game_version);
+                *cached = CatalogCache::after_load(catalog.clone(), game_version, Instant::now());
                 catalog
             }
             Err(error) => {
                 log::warn!("ship catalog unavailable: {error}");
+                *cached = std::mem::take(&mut *cached).after_failure(Instant::now());
                 cached.ships.clone()
             }
+        }
+    }
+
+    async fn ships_at_hand(
+        &self,
+        client: &WgClient,
+        game_version: &str,
+        required: &[u64],
+    ) -> ShipCatalog {
+        let at_hand = {
+            let cached = self.0.catalog.lock().await;
+            cached
+                .fell_short_lately(Instant::now())
+                .then(|| cached.ships.clone())
+        };
+        match at_hand {
+            Some(ships) => ships,
+            None => self.ships(client, game_version, required).await,
         }
     }
 
@@ -1191,6 +1565,44 @@ impl Monitor {
     }
 }
 
+fn sending<T: Serialize + Clone>(
+    app: &AppHandle,
+    event: &'static str,
+) -> impl Fn(&T) + Send + Sync + 'static {
+    let app = app.clone();
+    move |payload| {
+        if let Err(error) = app.emit(event, payload) {
+            log::warn!("could not send {event} to the window: {error}");
+        }
+    }
+}
+
+fn map_of(arena: &ArenaInfo) -> &str {
+    match arena.map_display_name.trim() {
+        "" => arena.map_name.rsplit('/').next().unwrap_or_default(),
+        named => named,
+    }
+}
+
+fn sortie_of(arena: &ArenaInfo, planned: Option<StatMode>) -> Option<Sortie> {
+    let own = arena
+        .vehicles
+        .iter()
+        .find(|vehicle| vehicle.relation == Relation::Me && !vehicle.is_bot())?;
+    Some(Sortie {
+        battle_id: arena.fingerprint(),
+        player_name: own.name.clone(),
+        ship_id: own.ship_id,
+        mode: planned.unwrap_or(StatMode::Random),
+        counted: planned.is_some(),
+        map: map_of(arena).to_owned(),
+        started_at: arena.started_at.clone(),
+    })
+}
+
+const MAX_REDIRECTS: usize = 5;
+const NO_APPLICATION_ID: &str =
+    "Crowsnest needs a Wargaming application ID to load clans. Add one in Settings.";
 const BUNDLED_ID_BLOCKED: &str = "Wargaming has blocked the application ID built into Crowsnest. Enter your own free application ID in Settings to load stats again.";
 const OWN_ID_BLOCKED: &str = "Wargaming has blocked your application ID. Create a new Standalone application on developers.wargaming.net and enter its ID in Settings.";
 
@@ -1317,6 +1729,7 @@ fn kept_row(before: &Player, next: Player) -> Player {
     };
     Player {
         clan_tag: next.clan_tag.or_else(|| before.clan_tag.clone()),
+        clan_id: next.clan_id.or(before.clan_id),
         stats,
         ..next
     }
@@ -1404,7 +1817,7 @@ fn resolve_install(settings: &Settings) -> (Option<GameInstall>, Option<Notice>)
 struct Roster {
     ids_by_name: HashMap<String, u64>,
     accounts: HashMap<u64, AccountRecord>,
-    clans: HashMap<u64, String>,
+    clans: HashMap<u64, ClanBadge>,
 }
 
 impl Roster {
@@ -1430,6 +1843,7 @@ impl Roster {
         ships: &ShipResults,
         expected: Option<&ExpectedValues>,
         mode: StatMode,
+        catalog: &ShipCatalog,
     ) -> PlayerStats {
         if vehicle.is_bot() {
             return PlayerStats::Bot;
@@ -1443,48 +1857,36 @@ impl Roster {
             };
         }
         let splits = modes::splits(mode);
-        let records = ships.records.get(&account.account_id);
-        let ship_state = ships.state_of(account.account_id);
-        let rating_over = |names: &[&str]| {
-            expected.zip(records).and_then(|(expected, records)| {
-                let per_ship: Vec<(u64, Totals)> = records
-                    .iter()
-                    .filter_map(|record| {
-                        modes::line(&record.blocks, names).map(|totals| (record.ship_id, totals))
-                    })
-                    .collect();
-                pr::personal_rating(&per_ship, expected)
+        let fleet = ships
+            .records
+            .get(&account.account_id)
+            .map(|records| Fleet { records, expected });
+        let account_line = |names: &[&str]| {
+            modes::line(&account.blocks, names).map(|totals| {
+                let detailed = Totals {
+                    details: fleet.and_then(|fleet| fleet.details(names)),
+                    ..totals
+                };
+                let rating = fleet.and_then(|fleet| fleet.rating(names));
+                splits.recorded(StatLine::from_totals(detailed, rating))
             })
         };
-        let recorded = |line: StatLine| {
-            if splits.records_damage {
-                line
-            } else {
-                line.without_damage_and_frags()
-            }
-        };
-        let account_line = |names: &[&str]| {
-            modes::line(&account.blocks, names)
-                .map(|totals| recorded(StatLine::from_totals(totals, rating_over(names))))
-        };
-        let ship_record = records.and_then(|records| {
-            records
-                .iter()
-                .find(|record| record.ship_id == vehicle.ship_id)
-        });
         let ship_line = |names: &[&str]| {
-            ship_record
-                .and_then(|record| modes::line(&record.blocks, names))
-                .map(|totals| {
-                    let rating = expected
-                        .and_then(|expected| pr::ship_rating(vehicle.ship_id, totals, expected));
-                    recorded(StatLine::from_totals(totals, rating))
-                })
+            fleet
+                .and_then(|fleet| fleet.ship(vehicle.ship_id, names))
+                .map(|line| splits.recorded(line))
+        };
+        let class = catalog.get(vehicle.ship_id).map(|ship| ship.class);
+        let class_line = |names: &[&str]| {
+            fleet
+                .zip(class)
+                .and_then(|(fleet, class)| fleet.class(class, catalog, names))
+                .map(|line| splits.recorded(line))
         };
         PlayerStats::Loaded {
             account_id: account.account_id,
             overall: account_line(splits.all)
-                .unwrap_or_else(|| recorded(StatLine::from_totals(Totals::default(), None))),
+                .unwrap_or_else(|| splits.recorded(StatLine::from_totals(Totals::default(), None))),
             overall_solo: account_line(splits.solo),
             overall_div2: account_line(splits.div2),
             overall_div3: account_line(splits.div3),
@@ -1492,10 +1894,100 @@ impl Roster {
             ship_solo: ship_line(splits.solo),
             ship_div2: ship_line(splits.div2),
             ship_div3: ship_line(splits.div3),
-            ship_state,
+            same_class: class_line(splits.all),
+            same_class_solo: class_line(splits.solo),
+            ship_state: ships.state_of(account.account_id),
             created_at: account.created_at,
+            karma: None,
+            community_karma: None,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Fleet<'a> {
+    records: &'a [ShipRecord],
+    expected: Option<&'a ExpectedValues>,
+}
+
+impl Fleet<'_> {
+    fn played(self, names: &[&str]) -> impl Iterator<Item = (u64, Totals)> {
+        self.records.iter().filter_map(move |record| {
+            modes::line(&record.blocks, names).map(|totals| (record.ship_id, totals))
+        })
+    }
+
+    fn details(self, names: &[&str]) -> Option<Details> {
+        self.played(names)
+            .filter_map(|(_, totals)| totals.details)
+            .reduce(Details::plus)
+    }
+
+    fn rating(self, names: &[&str]) -> Option<f64> {
+        let ships: Vec<(u64, Totals)> = self.played(names).collect();
+        self.expected
+            .and_then(|expected| pr::personal_rating(&ships, expected))
+    }
+
+    fn ship(self, ship_id: u64, names: &[&str]) -> Option<StatLine> {
+        self.played(names)
+            .find(|(own, _)| *own == ship_id)
+            .map(|(_, totals)| {
+                let rating = self
+                    .expected
+                    .and_then(|expected| pr::ship_rating(ship_id, totals, expected));
+                StatLine::from_totals(totals, rating)
+            })
+    }
+
+    fn class(self, class: ShipClass, catalog: &ShipCatalog, names: &[&str]) -> Option<StatLine> {
+        let ships: Vec<(u64, Totals)> = self
+            .played(names)
+            .filter(|(ship_id, _)| {
+                catalog
+                    .get(*ship_id)
+                    .is_some_and(|ship| ship.class == class)
+            })
+            .collect();
+        let totals = ships
+            .iter()
+            .map(|(_, totals)| *totals)
+            .reduce(Totals::plus)?;
+        let rating = self
+            .expected
+            .and_then(|expected| pr::personal_rating(&ships, expected));
+        Some(StatLine::from_totals(totals, rating))
+    }
+}
+
+fn shown_account_ids(battle: Option<&Battle>) -> Vec<u64> {
+    battle
+        .into_iter()
+        .flat_map(|battle| battle.allies.players.iter().chain(&battle.enemies.players))
+        .filter_map(|player| match player.stats {
+            PlayerStats::Loaded { account_id, .. } => Some(account_id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn with_karma(
+    stats: PlayerStats,
+    game: Option<&Scores>,
+    community: Option<&Scores>,
+) -> PlayerStats {
+    let mut shown = stats;
+    if let PlayerStats::Loaded {
+        account_id,
+        karma,
+        community_karma,
+        ..
+    } = &mut shown
+    {
+        *karma = game.and_then(|scores| scores.of(*account_id));
+        *community_karma = community.and_then(|scores| scores.of(*account_id));
+    }
+    shown
 }
 
 #[derive(Default)]
@@ -1597,12 +2089,18 @@ fn with_clans(battle: Battle, roster: &Roster) -> Battle {
             .players
             .into_iter()
             .map(|player| {
-                let clan_tag = player
+                let badge = player
                     .stats
                     .account_id()
-                    .and_then(|id| roster.clans.get(&id).cloned())
-                    .or(player.clan_tag);
-                Player { clan_tag, ..player }
+                    .and_then(|id| roster.clans.get(&id));
+                match badge {
+                    Some(badge) => Player {
+                        clan_tag: Some(badge.tag.clone()),
+                        clan_id: Some(badge.id),
+                        ..player
+                    },
+                    None => player,
+                }
             })
             .collect();
         Team::of(players)
@@ -1672,6 +2170,7 @@ fn assemble_battle(
             name: vehicle.name.clone(),
             relation: vehicle.relation,
             clan_tag: None,
+            clan_id: None,
             ship: catalog.get(vehicle.ship_id).cloned(),
             ship_id: vehicle.ship_id,
             expected: expected.and_then(|values| values.for_ship(vehicle.ship_id)),
@@ -1687,6 +2186,8 @@ fn assemble_battle(
         region,
         arena: arena.clone(),
         stat_source,
+        karma: KarmaState::Off,
+        community_karma: KarmaState::Off,
         allies: Team::of(sorted(allies)),
         enemies: Team::of(sorted(enemies)),
     }
@@ -1731,6 +2232,10 @@ fn watch_root(replays_dir: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
     use super::*;
     use crate::model::{Relation, Ship, ShipClass};
     use crate::wg::client::StatBlocks;
@@ -1767,23 +2272,37 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_catalog_is_remembered_for_its_game_version() {
-        let cache = CatalogCache::after_load(
-            ShipCatalog::from_ships(vec![ship(1, 10, ShipClass::Destroyer)]),
-            "15.11",
-        );
-        assert_eq!(cache.game_version.as_deref(), Some("15.11"));
-        assert_eq!(cache.ships.len(), 1);
-    }
-
-    #[test]
-    fn a_stale_catalog_is_kept_but_not_counted_as_the_new_version() {
-        let cache = CatalogCache::after_load(
-            ShipCatalog::stale_copy(vec![ship(1, 10, ShipClass::Destroyer)]),
-            "15.11",
-        );
-        assert_eq!(cache.game_version, None);
-        assert_eq!(cache.ships.len(), 1);
+    fn a_ship_list_that_fell_short_is_kept_but_not_the_versions_and_rests_ten_minutes() {
+        let start = Instant::now();
+        let ships = || vec![ship(1, 10, ShipClass::Destroyer)];
+        let loaded = |list| CatalogCache::after_load(list, "15.11", start);
+        for (case, cache, version, fell_short) in [
+            (
+                "fresh",
+                loaded(ShipCatalog::from_ships(ships())),
+                Some("15.11"),
+                false,
+            ),
+            (
+                "stale",
+                loaded(ShipCatalog::stale_copy(ships())),
+                None,
+                true,
+            ),
+            (
+                "failed",
+                loaded(ShipCatalog::from_ships(ships())).after_failure(start),
+                Some("15.11"),
+                true,
+            ),
+        ] {
+            assert_eq!(cache.game_version.as_deref(), version, "{case}");
+            assert_eq!(cache.ships.len(), 1, "{case}");
+            let soon = start + Duration::from_secs(60);
+            assert_eq!(cache.fell_short_lately(soon), fell_short, "{case}");
+            let later = start + Duration::from_secs(11 * 60);
+            assert!(!cache.fell_short_lately(later), "{case}");
+        }
     }
 
     fn arena(vehicles: Vec<ArenaVehicle>) -> ArenaInfo {
@@ -1816,8 +2335,15 @@ mod tests {
         }
     }
 
+    fn badge(id: u64, tag: &str) -> ClanBadge {
+        ClanBadge {
+            id,
+            tag: tag.to_owned(),
+        }
+    }
+
     fn pvp_only(totals: Totals) -> StatBlocks {
-        with_block(StatBlocks::new(), "pvp", totals)
+        with_block(StatBlocks::default(), "pvp", totals)
     }
 
     fn with_block(blocks: StatBlocks, name: &str, totals: Totals) -> StatBlocks {
@@ -1912,6 +2438,7 @@ mod tests {
             &ShipResults::default(),
             None,
             StatMode::Random,
+            &ShipCatalog::default(),
         );
         assert_eq!(stats, PlayerStats::Hidden { account_id: 7 });
     }
@@ -1923,6 +2450,7 @@ mod tests {
             &ShipResults::default(),
             None,
             StatMode::Random,
+            &ShipCatalog::default(),
         );
         assert_eq!(stats, PlayerStats::NotFound);
     }
@@ -1938,7 +2466,13 @@ mod tests {
         let operations_bot = vehicle("IDS_OP_02_02_BOT_01_1", Relation::Ally, 1);
         for bot in [colon_bot, operations_bot] {
             assert_eq!(
-                empty_roster().stats_for(&bot, &ShipResults::default(), None, StatMode::Operations),
+                empty_roster().stats_for(
+                    &bot,
+                    &ShipResults::default(),
+                    None,
+                    StatMode::Operations,
+                    &ShipCatalog::default()
+                ),
                 PlayerStats::Bot,
                 "{}",
                 bot.name
@@ -1951,7 +2485,7 @@ mod tests {
         let roster = Roster {
             ids_by_name: HashMap::new(),
             accounts: HashMap::new(),
-            clans: HashMap::from([(9, "NEST".to_string())]),
+            clans: HashMap::from([(9, badge(1_000, "NEST"))]),
         };
         let battle = assemble_battle(
             &arena(vec![vehicle("Tagged", Relation::Ally, 1)]),
@@ -1963,6 +2497,28 @@ mod tests {
         );
         let tagged = with_clans(battle, &roster);
         assert_eq!(tagged.allies.players[0].clan_tag.as_deref(), Some("NEST"));
+    }
+
+    #[test]
+    fn the_ship_log_follows_the_players_own_ship_and_counts_only_battles_wargaming_records() {
+        let fought = arena(vec![
+            vehicle("Other", Relation::Ally, 2),
+            vehicle("Seen", Relation::Me, 7),
+        ]);
+        let ranked = sortie_of(&fought, Some(StatMode::Ranked)).unwrap();
+        assert_eq!(
+            (ranked.player_name.as_str(), ranked.ship_id, ranked.mode),
+            ("Seen", 7, StatMode::Ranked)
+        );
+        assert_eq!(ranked.battle_id, fought.fingerprint());
+        assert!(ranked.counted);
+
+        let brawl = sortie_of(&fought, None).unwrap();
+        assert_eq!(brawl.mode, StatMode::Random);
+        assert!(!brawl.counted);
+
+        let watched = arena(vec![vehicle("Other", Relation::Ally, 2)]);
+        assert!(sortie_of(&watched, Some(StatMode::Random)).is_none());
     }
 
     #[test]
@@ -2014,6 +2570,7 @@ mod tests {
             &ShipResults::default(),
             None,
             StatMode::Random,
+            &ShipCatalog::default(),
         );
         assert_eq!(ship_state_of(stats), Some(ShipStatsState::Pending));
     }
@@ -2026,6 +2583,7 @@ mod tests {
             &fetched,
             None,
             StatMode::Random,
+            &ShipCatalog::default(),
         );
         assert_eq!(ship_state_of(stats), Some(ShipStatsState::Unavailable));
     }
@@ -2045,6 +2603,7 @@ mod tests {
             &fetched,
             None,
             StatMode::Random,
+            &ShipCatalog::default(),
         );
         assert!(matches!(
             stats,
@@ -2098,6 +2657,7 @@ mod tests {
             &fetched,
             None,
             StatMode::Random,
+            &ShipCatalog::default(),
         );
         let PlayerStats::Loaded {
             overall_div2,
@@ -2113,6 +2673,164 @@ mod tests {
         assert_eq!(overall_div3, None);
         assert_eq!(ship_div2, None);
         assert_eq!(ship_div3.map(|line| line.battles), Some(2));
+    }
+
+    fn spotted(battles: u64, wins: u64, spotting: u64) -> Totals {
+        Totals {
+            battles,
+            wins,
+            details: Some(Details {
+                spotting,
+                ..Details::default()
+            }),
+            ..Totals::default()
+        }
+    }
+
+    #[test]
+    fn same_class_and_account_details_add_up_the_players_ships() {
+        let catalog = ShipCatalog::from_ships(vec![
+            ship(1, 10, ShipClass::Destroyer),
+            ship(2, 8, ShipClass::Destroyer),
+            ship(3, 9, ShipClass::Cruiser),
+        ]);
+        let record = |ship_id, totals| ShipRecord {
+            ship_id,
+            blocks: pvp_only(totals),
+        };
+        let fetched = ShipResults::default().with(
+            5,
+            Ok(vec![
+                record(1, spotted(2, 1, 10_000)),
+                record(2, spotted(3, 1, 20_000)),
+                record(3, spotted(5, 4, 70_000)),
+            ]),
+        );
+        let stats = visible_roster().stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &fetched,
+            None,
+            StatMode::Random,
+            &catalog,
+        );
+        let PlayerStats::Loaded {
+            overall,
+            ship,
+            same_class,
+            same_class_solo,
+            ..
+        } = stats
+        else {
+            panic!("expected loaded stats");
+        };
+        let spotting = |line: StatLine| line.detail.and_then(|detail| detail.avg_spotting);
+        assert_eq!(ship.map(|line| line.battles), Some(2));
+        assert_eq!(
+            same_class.map(|line| (line.battles, line.wins, spotting(line))),
+            Some((5, 2, Some(6_000.0)))
+        );
+        assert_eq!(same_class_solo, None);
+        assert_eq!(overall.battles, 10);
+        assert_eq!(spotting(overall), Some(10_000.0));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_site_is_not_followed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for (path, stream) in ["/moved", "http://localhost/"]
+                .into_iter()
+                .zip(listener.incoming())
+            {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 302 Found\r\nlocation: {path}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+            }
+        });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirects_within_one_site())
+            .build()
+            .unwrap();
+        let answer = http
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            (answer.status().as_u16(), answer.url().path()),
+            (302, "/moved")
+        );
+    }
+
+    #[test]
+    fn karma_is_asked_once_a_player_and_again_only_after_a_failure() {
+        let players = BTreeSet::from([1, 2, 3, 4]);
+        let scores = Scores(HashMap::from([
+            (1, Score::Asked),
+            (2, Score::Answered(None)),
+            (3, Score::Failed),
+        ]));
+        assert_eq!(scores.due(&players, Scope::Automatic), [4]);
+        assert_eq!(scores.due(&players, Scope::Refresh), [3, 4]);
+    }
+
+    #[test]
+    fn karma_says_how_far_it_got() {
+        let state = |scores: &[Score], wanted, finding_players| {
+            Scores((1..).zip(scores.iter().copied()).collect()).state(wanted, finding_players)
+        };
+        let answered = Score::Answered(Some(4));
+        let cases = [
+            (vec![Score::Asked], false, true, KarmaState::Off),
+            (vec![], true, true, KarmaState::Pending),
+            (vec![], true, false, KarmaState::Unavailable),
+            (vec![Score::Asked], true, false, KarmaState::Pending),
+            (
+                vec![answered, Score::Asked],
+                true,
+                false,
+                KarmaState::Pending,
+            ),
+            (vec![answered, Score::Failed], true, true, KarmaState::Ready),
+            (vec![Score::Failed], true, true, KarmaState::Unavailable),
+        ];
+        for (scores, wanted, finding_players, expected) in cases {
+            assert_eq!(
+                state(&scores, wanted, finding_players),
+                expected,
+                "{scores:?}, wanted {wanted}, finding players {finding_players}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_karma_shows_its_own_scores_and_never_the_other() {
+        let stats = visible_roster().stats_for(
+            &vehicle("Seen", Relation::Ally, 1),
+            &ShipResults::default(),
+            None,
+            StatMode::Random,
+            &ShipCatalog::default(),
+        );
+        let answered = |score| Scores(HashMap::from([(5, Score::Answered(Some(score)))]));
+        let (game, votes) = (answered(234), answered(-2));
+        let shown = |game, community| match with_karma(stats.clone(), game, community) {
+            PlayerStats::Loaded {
+                karma,
+                community_karma,
+                ..
+            } => (karma, community_karma),
+            _ => (None, None),
+        };
+        assert_eq!(shown(Some(&game), Some(&votes)), (Some(234), Some(-2)));
+        assert_eq!(shown(Some(&game), None), (Some(234), None));
+        assert_eq!(shown(None, Some(&votes)), (None, Some(-2)));
+        assert_eq!(shown(Some(&Scores::default()), None), (None, None));
     }
 
     fn roster_with_blocks(blocks: StatBlocks) -> Roster {
@@ -2152,6 +2870,7 @@ mod tests {
             &fetched,
             None,
             StatMode::Coop,
+            &ShipCatalog::default(),
         );
         let PlayerStats::Loaded {
             overall,
@@ -2191,6 +2910,7 @@ mod tests {
             &fetched,
             None,
             StatMode::Operations,
+            &ShipCatalog::default(),
         );
         let PlayerStats::Loaded { overall, ship, .. } = stats else {
             panic!("expected loaded stats");
@@ -2215,6 +2935,7 @@ mod tests {
             &fetched,
             None,
             StatMode::Coop,
+            &ShipCatalog::default(),
         );
         assert!(matches!(
             stats,
@@ -2281,7 +3002,13 @@ mod tests {
             &ShipCatalog::default(),
             None,
             |vehicle| {
-                visible_roster().stats_for(vehicle, &ShipResults::default(), None, StatMode::Random)
+                visible_roster().stats_for(
+                    vehicle,
+                    &ShipResults::default(),
+                    None,
+                    StatMode::Random,
+                    &ShipCatalog::default(),
+                )
             },
         )
     }
@@ -2349,7 +3076,15 @@ mod tests {
             StatSource::RANDOM,
             &ShipCatalog::default(),
             None,
-            |vehicle| roster.stats_for(vehicle, &ships, None, StatMode::Random),
+            |vehicle| {
+                roster.stats_for(
+                    vehicle,
+                    &ships,
+                    None,
+                    StatMode::Random,
+                    &ShipCatalog::default(),
+                )
+            },
         )
     }
 
@@ -2411,7 +3146,7 @@ mod tests {
         let tagged = with_clans(
             loaded_battle(&battle_arena),
             &Roster {
-                clans: HashMap::from([(5, "NEST".to_string())]),
+                clans: HashMap::from([(5, badge(1_000, "NEST"))]),
                 ..visible_roster()
             },
         );
@@ -2443,6 +3178,7 @@ mod tests {
             &others_done,
             None,
             StatMode::Random,
+            &ShipCatalog::default(),
         );
         assert_eq!(ship_state_of(stats), Some(ShipStatsState::Pending));
     }
@@ -2607,12 +3343,24 @@ mod tests {
         let once = ShipResults::default().with(5, Err(incomplete()));
         let seen = vehicle("Seen", Relation::Ally, 1);
         assert_eq!(
-            ship_state_of(visible_roster().stats_for(&seen, &once, None, StatMode::Random)),
+            ship_state_of(visible_roster().stats_for(
+                &seen,
+                &once,
+                None,
+                StatMode::Random,
+                &ShipCatalog::default()
+            )),
             Some(ShipStatsState::Unavailable)
         );
         let settled = once.with(5, Err(incomplete())).with(5, Err(incomplete()));
         assert_eq!(
-            ship_state_of(visible_roster().stats_for(&seen, &settled, None, StatMode::Random)),
+            ship_state_of(visible_roster().stats_for(
+                &seen,
+                &settled,
+                None,
+                StatMode::Random,
+                &ShipCatalog::default()
+            )),
             Some(ShipStatsState::Ready)
         );
     }

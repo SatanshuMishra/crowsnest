@@ -12,7 +12,11 @@ When a battle loads, Crowsnest shows every player on both teams with their ship,
 
 - Finds your game automatically through Wargaming Game Center, the Windows uninstall registry, Steam, and the default install folders. If it cannot, it tells you and lets you pick the folder.
 - Picks up a new battle within a second of the game writing it, then fills in stats as they arrive.
-- Account and current-ship statistics, with optional solo (unplatooned) numbers.
+- Account, same-class and current-ship statistics, with optional solo (unplatooned) numbers.
+- Your choice of up to eight columns, in any order, from battles and win rate to karma, spotting damage, accuracy and records.
+- Sorting by any column, kept from battle to battle.
+- A Ship log for the ship you are sailing: averages, records, weapons and your latest battles, updated a few minutes after each one.
+- Clan details behind every clan tag, with average statistics and every member.
 - Personal rating using the wows-numbers.com formula and expected values.
 - Colour tiers in three palettes, Muted, Vibrant and Colour-blind friendly, that meet contrast guidelines in dark and light themes, with the tier name always available in text.
 - Team averages as mean, weighted, or median.
@@ -22,15 +26,17 @@ When a battle loads, Crowsnest shows every player on both teams with their ship,
 
 ## Privacy
 
-Crowsnest talks to exactly three places, all over HTTPS:
+Crowsnest talks to three places, and to a fourth only if you ask for it, all over HTTPS:
 
 | Where | What is sent | Why |
 |---|---|---|
-| Wargaming API (`api.worldofwarships.eu`, `.com`, `.asia`) | Player names and account ids from your current battle, and the application id | To fetch public statistics |
+| Wargaming API (`api.worldofwarships.eu`, `.com`, `.asia`) | Player names and account ids from your current battle, the ids of a clan you open and its members, and the application id | To fetch public statistics |
+| Wargaming player profiles (`vortex.worldofwarships.eu`, `.com`, `.asia`) | Account ids from your current battle, one request each | In-game karma, only while you show the Karma column |
 | wows-numbers.com | Nothing; a plain download | Expected values for personal rating, at most daily |
 | GitHub | Nothing beyond the request itself | Update check, which you can turn off |
+| wows-karma.com | Account ids from your current battle | Community votes, only while you show the Community karma column |
 
-Settings and caches live in your user profile. Player statistics are kept in memory only. Details are in [docs/adr/0001-stack-and-data-sources.md](docs/adr/0001-stack-and-data-sources.md).
+Settings and caches live in your user profile. Other players' statistics are kept in memory only; the Ship log keeps your own ship totals and latest battles on your PC. Details are in [docs/adr/0001-stack-and-data-sources.md](docs/adr/0001-stack-and-data-sources.md).
 
 ## Install
 
@@ -67,6 +73,7 @@ To build with an application id baked in, set `CROWSNEST_WG_APPLICATION_ID` befo
 
 - Statistics: Wargaming public API. World of Warships and all related names are trademarks of Wargaming.net. © Wargaming.net. All rights reserved. Crowsnest is not affiliated with or endorsed by Wargaming.
 - Personal rating formula and expected values: [WoWS Numbers](https://wows-numbers.com/).
+- Community karma: [WoWS Karma](https://wows-karma.com/).
 - Install detection approach informed by [wows-toolkit](https://github.com/landaire/wows-toolkit) (MIT).
 - Crowsnest is an independent, clean-room reimplementation of the idea behind wows-monitor. No code from wows-monitor was used.
 

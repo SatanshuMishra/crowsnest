@@ -1,15 +1,37 @@
 import type { ExpectedStats, Player, Ship, StatLine } from "./types";
 
-function line(battles: number, winRate: number, avgDamage: number, personalRating: number | null): StatLine {
+function tenths(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function line(battles: number, winRate: number, avgDamage: number, personalRating: number): StatLine {
+  const skill = personalRating / 1200;
+  const spread = (battles % 13) / 13;
   return {
-    battles,
+    battles: Math.round(battles),
     wins: Math.round((battles * winRate) / 100),
-    winRate,
+    winRate: tenths(winRate),
     avgDamage,
-    avgFrags: 0.9,
-    avgXp: 1450,
-    survivalRate: 38,
+    avgFrags: Math.round((0.35 + skill * 0.55) * 100) / 100,
+    avgXp: Math.round(700 + winRate * 15),
+    survivalRate: Math.round(20 + winRate * 0.35),
     personalRating,
+    detail: {
+      killRatio: Math.round((0.5 + skill * 0.8) * 100) / 100,
+      avgPlanes: tenths(1.2 + spread * 4),
+      avgSpotting: Math.round(avgDamage * (0.18 + spread * 0.25)),
+      avgPotential: Math.round(avgDamage * (9 + spread * 5)),
+      avgShipsSpotted: tenths(0.9 + spread * 1.6),
+      avgCapture: tenths(4 + spread * 14),
+      avgDefence: tenths(3 + skill * 4),
+      mainAccuracy: tenths(24 + skill * 5),
+      torpedoAccuracy: tenths(4.5 + spread * 5),
+      secondaryAccuracy: tenths(17 + spread * 9),
+      maxDamage: Math.round(avgDamage * (2.3 + Math.min(battles, 9000) / 9000)),
+      maxFrags: 4 + Math.round(Math.min(battles, 9000) / 2400),
+      maxXp: Math.round(1900 + skill * 500 + Math.min(battles, 9000) / 9),
+      maxPlanes: Math.round(14 + spread * 40),
+    },
   };
 }
 
@@ -24,12 +46,23 @@ interface SampleSpec {
   accountLine: StatLine;
 }
 
+function between(ship: StatLine, account: StatLine): StatLine {
+  const share = (a: number, b: number) => a * 0.4 + b * 0.6;
+  return line(
+    Math.round(account.battles * 0.38),
+    share(ship.winRate ?? 0, account.winRate ?? 0),
+    Math.round(share(ship.avgDamage ?? 0, account.avgDamage ?? 0)),
+    Math.round(share(ship.personalRating ?? 0, account.personalRating ?? 0)),
+  );
+}
+
 function player(spec: SampleSpec, accountId: number): Player {
   const expected: ExpectedStats = { damage: spec.expectedDamage, frags: 0.9, winRate: 50 };
   return {
     name: spec.name,
     relation: spec.relation,
     clanTag: spec.clanTag,
+    clanId: null,
     ship: spec.ship,
     shipId: spec.ship.id,
     expected,
@@ -45,8 +78,12 @@ function player(spec: SampleSpec, accountId: number): Player {
       shipSolo: null,
       shipDiv2: null,
       shipDiv3: null,
+      sameClass: between(spec.shipLine, spec.accountLine),
+      sameClassSolo: null,
       shipState: "ready",
-      createdAt: null,
+      createdAt: Math.round(Date.now() / 1000) - (((accountId * 5) % 7) + 4) * 31_556_952,
+      karma: Math.round(spec.accountLine.battles / 60),
+      communityKarma: ((accountId * 5) % 9) - 2,
     },
   };
 }
@@ -109,3 +146,28 @@ const SPECS: readonly SampleSpec[] = [
 ];
 
 export const SAMPLE_TEAM: readonly Player[] = SPECS.map((spec, index) => player(spec, index + 1));
+
+const MORE_SPECS: readonly SampleSpec[] = [
+  {
+    name: "Mossback",
+    relation: "ally",
+    clanTag: "TIDE",
+    division: null,
+    ship: ship(6, "Montana", "battleship", "usa"),
+    expectedDamage: 90000,
+    shipLine: line(518, 51.4, 84600, 1410),
+    accountLine: line(9320, 49.8, 57400, 1060),
+  },
+  {
+    name: "Halcyon",
+    relation: "ally",
+    clanTag: null,
+    division: null,
+    ship: ship(7, "Kleber", "destroyer", "france"),
+    expectedDamage: 48000,
+    shipLine: line(94, 55.9, 54800, 1570),
+    accountLine: line(2180, 53.1, 46300, 1340),
+  },
+];
+
+export const SAMPLE_ROWS: readonly Player[] = [...SPECS, ...MORE_SPECS].map((spec, index) => player(spec, index + 1));

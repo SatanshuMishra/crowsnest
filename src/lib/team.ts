@@ -1,24 +1,43 @@
+import { chosenColumns, columnFor, statName, type StatColumn, type StatScope } from "./columns";
 import { statModeBattles, type StatKind } from "./format";
 import { tiersApply } from "./tiers";
-import type { Density, Player, PlayerStats, StatLine, StatMode, StatSource, TeamAverage } from "./types";
+import type { KarmaStates, Player, PlayerStats, Split, StatLine, StatMode, StatSource, TeamAverage } from "./types";
 
 export const WEIGHT_CAP = 40;
+
+const YEAR_SECONDS = 31_556_952;
 
 export interface PlayerLines {
   overall: StatLine;
   ship: StatLine | null;
+  sameClass: StatLine | null;
+  karma: number | null;
+  communityKarma: number | null;
+  createdAt: number | null;
+}
+
+function played(line: StatLine | null): StatLine | null {
+  return line && line.battles > 0 ? line : null;
 }
 
 export function playerLines(stats: PlayerStats, solo: boolean): PlayerLines | null {
   if (stats.kind !== "loaded") {
     return null;
   }
-  const overall = (solo ? stats.overallSolo : null) ?? stats.overall;
-  const ship = (solo ? stats.shipSolo : null) ?? stats.ship;
-  return { overall, ship: ship && ship.battles > 0 ? ship : null };
+  return {
+    overall: (solo ? stats.overallSolo : null) ?? stats.overall,
+    ship: played((solo ? stats.shipSolo : null) ?? stats.ship),
+    sameClass: played((solo ? stats.sameClassSolo : null) ?? stats.sameClass),
+    karma: stats.karma,
+    communityKarma: stats.communityKarma,
+    createdAt: stats.createdAt,
+  };
 }
 
-export function lineValue(line: StatLine, kind: StatKind): number | null {
+export type LineKind = Exclude<StatKind, "karma" | "communityKarma" | "accountAge">;
+
+export function lineValue(line: StatLine, kind: LineKind): number | null {
+  const detail = line.detail;
   switch (kind) {
     case "battles":
       return line.battles;
@@ -26,76 +45,86 @@ export function lineValue(line: StatLine, kind: StatKind): number | null {
       return line.winRate;
     case "personalRating":
       return line.personalRating;
+    case "survival":
+      return line.survivalRate;
     case "damage":
       return line.avgDamage;
     case "frags":
       return line.avgFrags;
     case "xp":
       return line.avgXp;
+    case "killRatio":
+      return detail?.killRatio ?? null;
+    case "planes":
+      return detail?.avgPlanes ?? null;
+    case "spotting":
+      return detail?.avgSpotting ?? null;
+    case "potential":
+      return detail?.avgPotential ?? null;
+    case "shipsSpotted":
+      return detail?.avgShipsSpotted ?? null;
+    case "capture":
+      return detail?.avgCapture ?? null;
+    case "defence":
+      return detail?.avgDefence ?? null;
+    default:
+      return detail?.[kind] ?? null;
   }
 }
 
-export type StatScope = "ship" | "account";
-
-export interface StatColumn {
-  id: string;
-  scope: StatScope;
-  kind: StatKind;
-  short: string;
-  name: string;
+function yearsSince(seconds: number | null): number | null {
+  return seconds === null ? null : Math.max(0, Date.now() / 1000 - seconds) / YEAR_SECONDS;
 }
 
-const SHIP_COLUMNS: readonly StatColumn[] = [
-  { id: "shipBattles", scope: "ship", kind: "battles", short: "Battles", name: "Battles in this ship" },
-  { id: "shipWinRate", scope: "ship", kind: "winRate", short: "WR", name: "Win rate in this ship" },
-  { id: "shipRating", scope: "ship", kind: "personalRating", short: "PR", name: "Personal rating in this ship" },
-  { id: "shipDamage", scope: "ship", kind: "damage", short: "Dmg", name: "Average damage in this ship" },
-  { id: "shipFrags", scope: "ship", kind: "frags", short: "Frags", name: "Average frags in this ship" },
-  { id: "shipXp", scope: "ship", kind: "xp", short: "XP", name: "Average experience in this ship" },
-];
-
-const ACCOUNT_COLUMNS: readonly StatColumn[] = [
-  { id: "accountBattles", scope: "account", kind: "battles", short: "Battles", name: "Account battles" },
-  { id: "accountWinRate", scope: "account", kind: "winRate", short: "WR", name: "Account win rate" },
-  { id: "accountRating", scope: "account", kind: "personalRating", short: "PR", name: "Account personal rating" },
-];
-
-const COMPACT_HIDDEN: ReadonlySet<StatKind> = new Set<StatKind>(["frags", "xp"]);
-const MEDIUM_HIDDEN: ReadonlySet<StatKind> = new Set<StatKind>(["xp"]);
-const NOTHING_HIDDEN: ReadonlySet<StatKind> = new Set<StatKind>();
-
-export const NARROW_TABLE_WIDTH = 720;
-export const MEDIUM_TABLE_WIDTH = 820;
-
-function hiddenKinds(density: Density, tableWidth: number): ReadonlySet<StatKind> {
-  if (density === "compact" || tableWidth < NARROW_TABLE_WIDTH) {
-    return COMPACT_HIDDEN;
+function lineOf(lines: PlayerLines, scope: StatScope): StatLine | null {
+  switch (scope) {
+    case "ship":
+      return lines.ship;
+    case "class":
+      return lines.sameClass;
+    case "account":
+      return lines.overall;
   }
-  return tableWidth < MEDIUM_TABLE_WIDTH ? MEDIUM_HIDDEN : NOTHING_HIDDEN;
 }
 
-export interface ColumnGroups {
-  ship: StatColumn[];
-  account: StatColumn[];
-}
-
-export function statColumns(
-  density: Density,
-  tableWidth = Number.POSITIVE_INFINITY,
-  absent: ReadonlySet<StatKind> = NOTHING_HIDDEN,
-): ColumnGroups {
-  const hidden = hiddenKinds(density, tableWidth);
-  const ship = SHIP_COLUMNS.filter((column) => !hidden.has(column.kind) && !absent.has(column.kind));
-  const account = ACCOUNT_COLUMNS.filter((column) => !absent.has(column.kind));
-  return { ship, account };
+export function columnValue(column: Pick<StatColumn, "scope" | "kind">, lines: PlayerLines): number | null {
+  switch (column.kind) {
+    case "karma":
+      return lines.karma;
+    case "communityKarma":
+      return lines.communityKarma;
+    case "accountAge":
+      return yearsSince(lines.createdAt);
+    default: {
+      const line = lineOf(lines, column.scope);
+      return line ? lineValue(line, column.kind) : null;
+    }
+  }
 }
 
 const UNRECORDED: Record<StatMode, readonly StatKind[]> = {
   random: [],
-  ranked: [],
+  ranked: ["capture", "defence"],
   clan: [],
   coop: [],
-  operations: ["damage", "frags"],
+  operations: [
+    "damage",
+    "frags",
+    "killRatio",
+    "planes",
+    "spotting",
+    "potential",
+    "shipsSpotted",
+    "capture",
+    "defence",
+    "mainAccuracy",
+    "torpedoAccuracy",
+    "secondaryAccuracy",
+    "maxDamage",
+    "maxFrags",
+    "maxXp",
+    "maxPlanes",
+  ],
 };
 
 export function absentKinds(source: StatSource): ReadonlySet<StatKind> {
@@ -103,11 +132,24 @@ export function absentKinds(source: StatSource): ReadonlySet<StatKind> {
   return new Set<StatKind>([...unrated, ...UNRECORDED[source.mode]]);
 }
 
+export function leftOutNote(ids: readonly string[], source: StatSource): string | null {
+  const absent = absentKinds(source);
+  const names = [
+    ...new Set(
+      chosenColumns(ids)
+        .flatMap((id) => columnFor(id) ?? [])
+        .filter((column) => absent.has(column.kind))
+        .map((column) => statName(column.kind).toLowerCase()),
+    ),
+  ];
+  return names.length === 0
+    ? null
+    : `Wargaming keeps no ${new Intl.ListFormat("en-GB", { type: "disjunction" }).format(names)} for ${statModeBattles(source.mode)}, so this battle leaves that out.`;
+}
+
 export function labelSuffix(tag: string | null, solo: boolean): string {
   return `${tag ? `, ${tag}` : ""}${solo ? ", solo" : ""}`;
 }
-
-export type Split = "all" | "solo" | "div2" | "div3";
 
 export interface SheetSplit {
   id: Split;
@@ -159,13 +201,30 @@ export function awaitsShipStats(stats: PlayerStats, scope: StatScope, kind: Stat
   if (stats.kind !== "loaded" || stats.shipState !== "pending") {
     return false;
   }
-  return scope === "ship" || (kind !== null && BUILT_FROM_SHIP_STATS.has(kind));
+  return scope !== "account" || (kind !== null && BUILT_FROM_SHIP_STATS.has(kind));
 }
 
-export function columnValue(column: StatColumn, lines: PlayerLines): number | null {
-  const line = column.scope === "ship" ? lines.ship : lines.overall;
-  return line ? lineValue(line, column.kind) : null;
+const KARMA_GAPS = {
+  karma: { silent: "Wargaming did not answer", unknown: "Wargaming gave no karma" },
+  communityKarma: { silent: "wows-karma.com did not answer", unknown: "Not on wows-karma.com yet" },
+} as const;
+
+function isKarma(kind: StatKind): kind is keyof KarmaStates {
+  return kind in KARMA_GAPS;
 }
+
+export function awaitsKarma(kind: StatKind, value: number | null, states: KarmaStates): boolean {
+  return isKarma(kind) && value === null && states[kind] === "pending";
+}
+
+export function karmaGap(kind: StatKind, states: KarmaStates): string | undefined {
+  if (!isKarma(kind)) {
+    return undefined;
+  }
+  return states[kind] === "unavailable" ? KARMA_GAPS[kind].silent : KARMA_GAPS[kind].unknown;
+}
+
+export const KARMA_SETTLED: KarmaStates = { karma: "ready", communityKarma: "ready" };
 
 export interface Sample {
   value: number;
@@ -220,9 +279,9 @@ export interface TeamSummary {
   total: number;
 }
 
-function samplesOf(lines: readonly PlayerLines[], scope: StatScope, kind: StatKind): Sample[] {
+function samplesOf(lines: readonly PlayerLines[], scope: StatScope, kind: LineKind): Sample[] {
   return lines.flatMap((entry) => {
-    const line = scope === "ship" ? entry.ship : entry.overall;
+    const line = lineOf(entry, scope);
     const value = line ? lineValue(line, kind) : null;
     return line && value !== null && Number.isFinite(value) ? [{ value, battles: line.battles }] : [];
   });

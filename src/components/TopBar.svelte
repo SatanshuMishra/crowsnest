@@ -1,16 +1,21 @@
 <script lang="ts" module>
-  export type Screen = "monitor" | "settings" | "chart" | "setup" | "boot";
+  export type Screen = "monitor" | "log" | "settings" | "columns" | "chart" | "setup" | "boot";
 </script>
 
 <script lang="ts">
+  import { tick } from "svelte";
   import PinButton from "./PinButton.svelte";
+  import PlaceNav from "./PlaceNav.svelte";
   import UpdateNotice from "./UpdateNotice.svelte";
   import WindowControls from "./WindowControls.svelte";
+  import Button from "./ui/Button.svelte";
+  import Icon from "./ui/Icon.svelte";
   import IconButton from "./ui/IconButton.svelte";
   import { backend } from "../lib/backend";
   import { connectionStatus } from "../lib/connection";
   import { focusViewHeading } from "../lib/focus";
-  import { matchType, regionLabel, regionName } from "../lib/format";
+  import { columnGroups } from "../lib/columns";
+  import { matchType, RANDOM_SOURCE, regionLabel, regionName } from "../lib/format";
   import {
     REFRESH_MIN_SPIN_MS,
     canRefresh,
@@ -20,7 +25,9 @@
     refreshToast,
     type RefreshWatch,
   } from "../lib/refresh";
+  import { sortApplies, sortDirection, sortName } from "../lib/sort";
   import { app } from "../lib/state.svelte";
+  import { absentKinds } from "../lib/team";
   import { toasts } from "../lib/toast.svelte";
   import type { Snapshot } from "../lib/types";
   import { windowDrag } from "../lib/window";
@@ -34,6 +41,7 @@
 
   const CLOCK_TICK_MS = 250;
 
+  let actions = $state<HTMLElement>();
   let refreshing = $state(false);
   let refreshWatch: RefreshWatch | null = null;
   let lastRefreshAt = $state<number | null>(null);
@@ -43,10 +51,17 @@
   const region = $derived(battle?.region ?? snapshot?.install?.region ?? null);
   const onMonitor = $derived(screen === "monitor");
   const onChart = $derived(screen === "chart");
-  const titled = $derived(onMonitor || onChart || screen === "settings");
+  const onLog = $derived(screen === "log");
+  const titled = $derived(screen !== "setup" && screen !== "boot");
+  const place = $derived(screen === "columns" ? "settings" : screen === "setup" || screen === "boot" ? null : screen);
   const inBattle = $derived(snapshot?.phase === "loading" || snapshot?.phase === "inBattle");
-  const showsMatch = $derived(battle !== null && (onMonitor || (onChart && inBattle)));
-  const lastBattle = $derived(onMonitor && battle !== null && snapshot?.phase === "waiting");
+  const showsMatch = $derived(battle !== null && (onMonitor || onLog || (inBattle && onChart)));
+  const lastBattle = $derived((onMonitor || onLog) && battle !== null && snapshot?.phase === "waiting");
+  const activeSort = $derived.by(() => {
+    const settings = app.settings;
+    const groups = columnGroups(settings?.columns ?? [], absentKinds(battle?.statSource ?? RANDOM_SOURCE));
+    return onMonitor && battle !== null && settings && sortApplies(settings.sort, groups) ? settings.sort : null;
+  });
   const status = $derived(snapshot ? connectionStatus(snapshot) : null);
   const watchedFolder = $derived(app.settings?.replaysDirOverride ?? snapshot?.install?.replaysDir ?? null);
   const statusTitle = $derived(
@@ -124,16 +139,14 @@
     }
   }
 
-  function toggleSettings() {
-    app.view = app.view === "settings" ? "monitor" : "settings";
-  }
-
-  function toggleChart() {
-    app.view = app.view === "chart" ? "monitor" : "chart";
+  async function resetSort() {
+    void app.update({ sort: null });
+    await tick();
+    actions?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
   }
 </script>
 
-<header class="top-bar" use:windowDrag>
+<header class="top-bar" class:sorted={activeSort !== null} use:windowDrag>
   <div class="match">
     {#if titled}
       <svelte:element
@@ -172,8 +185,19 @@
   {/if}
 
   {#if snapshot && titled}
-    <div class="actions" inert={app.setup !== null}>
+    <div class="actions" inert={app.setup !== null} bind:this={actions}>
       <UpdateNotice />
+      {#if activeSort}
+        <Button
+          variant="ghost"
+          size="sm"
+          title="Sorted by {sortName(activeSort)}, {sortDirection(activeSort)}. Go back to the usual order."
+          onclick={resetSort}
+        >
+          <Icon name="undo" />
+          Reset sort
+        </Button>
+      {/if}
       {#if availability.cooldown > 0 && !working}
         <span class="cooldown num" aria-hidden="true">{availability.cooldown}s</span>
       {/if}
@@ -185,8 +209,7 @@
         aria-disabled={availability.hasBattle && !canRefresh(availability) ? "true" : undefined}
         onclick={refresh}
       />
-      <IconButton icon="chart" label="Chart room" pressed={onChart} onclick={toggleChart} />
-      <IconButton icon="settings" label="Settings" pressed={screen === "settings"} onclick={toggleSettings} />
+      <PlaceNav current={place} />
     </div>
   {/if}
 
@@ -274,6 +297,12 @@
 
   .connected .dot {
     background: var(--success);
+  }
+
+  @media (max-width: 1060px) {
+    .sorted .chip {
+      display: none;
+    }
   }
 
   .cooldown {

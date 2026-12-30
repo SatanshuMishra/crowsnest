@@ -70,6 +70,29 @@ pub enum TeamAverage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnSort {
+    pub column: String,
+    pub descending: bool,
+}
+
+const MAX_COLUMNS: usize = 8;
+const DEFAULT_COLUMNS: [&str; 8] = [
+    "ship.battles",
+    "ship.winRate",
+    "ship.personalRating",
+    "ship.damage",
+    "ship.frags",
+    "account.battles",
+    "account.winRate",
+    "account.personalRating",
+];
+
+fn default_columns() -> Vec<String> {
+    DEFAULT_COLUMNS.map(str::to_owned).to_vec()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub install_path: Option<PathBuf>,
@@ -86,6 +109,9 @@ pub struct Settings {
     pub team_average: TeamAverage,
     pub solo_stats: bool,
     pub show_clan_tags: bool,
+    pub columns: Vec<String>,
+    pub own_columns: Vec<String>,
+    pub sort: Option<ColumnSort>,
     pub always_on_top: bool,
     pub close_to_tray: bool,
     pub check_for_updates: bool,
@@ -111,6 +137,9 @@ impl Default for Settings {
             team_average: TeamAverage::Mean,
             solo_stats: false,
             show_clan_tags: true,
+            columns: default_columns(),
+            own_columns: Vec::new(),
+            sort: None,
             always_on_top: false,
             close_to_tray: false,
             check_for_updates: true,
@@ -136,6 +165,13 @@ impl Settings {
 
     pub fn has_own_application_id(&self) -> bool {
         self.own_application_id().is_some()
+    }
+
+    pub fn shows(&self, wanted: &str) -> bool {
+        self.columns
+            .iter()
+            .take(MAX_COLUMNS)
+            .any(|column| column == wanted)
     }
 
     fn own_application_id(&self) -> Option<&str> {
@@ -220,6 +256,12 @@ mod tests {
             install_path: Some(PathBuf::from("C:/Games/World_of_Warships")),
             region_override: Some(Region::Eu),
             density: Density::Compact,
+            columns: vec!["class.winRate".into()],
+            own_columns: vec!["account.karma".into(), "ship.maxDamage".into()],
+            sort: Some(ColumnSort {
+                column: "class.winRate".into(),
+                descending: true,
+            }),
             ..Settings::default()
         };
         file.save(&settings).unwrap();
@@ -262,6 +304,35 @@ mod tests {
                 String::from_utf8_lossy(written)
             );
         }
+    }
+
+    #[test]
+    fn a_settings_file_written_before_column_choice_keeps_the_eight_columns_players_know() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("settings.json"), br#"{"theme":"dark"}"#).unwrap();
+        let loaded = SettingsFile::in_dir(dir.path()).load().unwrap();
+        assert_eq!(loaded.columns, DEFAULT_COLUMNS);
+        assert!(loaded.own_columns.is_empty());
+        assert_eq!(loaded.sort, None);
+    }
+
+    #[test]
+    fn a_column_is_shown_only_among_the_first_eight_chosen() {
+        assert!(Settings::default().shows("ship.battles"));
+        assert!(!Settings::default().shows("account.karma"));
+        let chosen = Settings {
+            columns: vec!["ship.battles".into(), "account.karma".into()],
+            ..Settings::default()
+        };
+        assert!(chosen.shows("account.karma"));
+        assert!(!chosen.shows("account.communityKarma"));
+        let past_the_eighth = Settings {
+            columns: std::iter::repeat_n("ship.battles".to_owned(), MAX_COLUMNS)
+                .chain(["account.karma".to_owned()])
+                .collect(),
+            ..Settings::default()
+        };
+        assert!(!past_the_eighth.shows("account.karma"));
     }
 
     #[test]

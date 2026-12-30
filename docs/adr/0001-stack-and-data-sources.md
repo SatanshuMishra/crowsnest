@@ -1,6 +1,6 @@
 # 0001: Stack and data sources
 
-Status: accepted, 2026-11-23
+Status: accepted, 2026-11-23; data section amended 2026-12-30
 
 ## Context
 
@@ -14,6 +14,7 @@ Crowsnest replaces wows-monitor, an Electron and Angular desktop app whose stats
 | UI | Svelte 5 with TypeScript and Vite, plain CSS tokens | Compiles to small vanilla JS with no virtual DOM; runes keep state simple. No CSS framework, so the bundle stays tens of KB. |
 | Backend work | Rust: file watching (notify), XML (roxmltree), HTTP (reqwest with rustls), registry (winreg) | All file and network access happens in Rust, so the webview has no network permission at all (CSP `connect-src` is IPC only). |
 | Player stats | Wargaming public API, called directly | Official source; no middleman server. Standalone application type, about 10 requests per second, rate-limited client side. |
+| In-game karma | Wargaming player profile service (`vortex.worldofwarships`), one request per player | The public API lists karma but answers it empty for every player. The profile service is undocumented and may change, so nothing else depends on it, and it is asked only while the player shows the Karma column. |
 | Personal rating | wows-numbers.com expected values, cached daily on disk | Public file with a documented formula; attribution link shown in the app. |
 | Ship names | Wargaming encyclopedia, cached on disk per game version | One fetch per game patch. |
 | Updates | tauri-plugin-updater reading `latest.json` from GitHub Releases, minisign-signed | Updates are verified against a public key compiled into the app; no update server to run. |
@@ -21,11 +22,13 @@ Crowsnest replaces wows-monitor, an Electron and Angular desktop app whose stats
 
 ## Data that leaves the machine
 
-- To Wargaming: the names (then account ids) of the players in the current battle, and the application id.
+- To Wargaming: the names (then account ids) of the players in the current battle, the ids of a clan the player opens and of its members, and the application id.
+- To Wargaming's player profile service: the account ids of the players in the current battle, usually once a battle, and only while the player shows the Karma column.
 - To wows-numbers.com: a plain download of the expected-values file, at most once a day. Nothing is sent.
 - To GitHub: an update check at start-up, which can be turned off.
+- To wows-karma.com: the account ids of the players in the current battle, usually once a battle, and only while the player shows the Community karma column.
 
-Nothing else. There is no telemetry, analytics, crash reporting, account or device identifier. Player statistics are held in memory only and are never written to disk.
+Nothing else. There is no telemetry, analytics, crash reporting, account or device identifier. Other players' statistics are held in memory only and are never written to disk. The Ship log writes the player's own ship totals and latest battles to the settings folder, because Wargaming publishes totals and never single battles, so each battle has to be worked out from the difference between two readings.
 
 ## wows-toolkit
 

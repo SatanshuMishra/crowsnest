@@ -2,14 +2,17 @@ mod arena;
 mod body;
 mod captain;
 mod chart;
+mod clan;
 mod commands;
 mod game;
+mod karma;
 mod model;
 mod modes;
 mod monitor;
 mod rating;
 mod settings;
 mod shell;
+mod ship_log;
 mod wg;
 
 use tauri::Manager;
@@ -45,7 +48,12 @@ pub fn run() {
             let settings_file = SettingsFile::in_dir(&config_dir);
             let settings = settings_file.load_or_default();
             app.manage(ChartState::new(&cache_dir, &config_dir));
-            let monitor = Monitor::new(app.handle().clone(), cache_dir, settings.clone());
+            let monitor = Monitor::new(
+                app.handle().clone(),
+                cache_dir,
+                config_dir.join("ship-log"),
+                settings.clone(),
+            );
             app.manage(AppState {
                 monitor: monitor.clone(),
                 settings_file,
@@ -68,6 +76,10 @@ pub fn run() {
             commands::captain_report,
             commands::captain_impacts,
             commands::skill_catalog,
+            commands::ship_log,
+            commands::refresh_ship_log,
+            commands::clan_report,
+            commands::leave_clan,
             commands::app_info,
             commands::open_log_folder,
             chart::commands::chart_catalog,

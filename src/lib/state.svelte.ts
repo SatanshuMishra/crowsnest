@@ -1,19 +1,23 @@
 import { resolveTheme } from "./appearance";
 import { backend } from "./backend";
 import type { SetupAudience } from "./intro";
-import type { AppInfo, Settings, Snapshot } from "./types";
+import type { AppInfo, Settings, ShipLog, Snapshot } from "./types";
 
-export type View = "monitor" | "settings" | "chart";
+export type View = "monitor" | "log" | "settings" | "columns" | "chart";
+
+export interface PendingSetting {
+  key: string;
+  marked: boolean;
+}
 
 export type SaveSettings = (settings: Settings) => Promise<Settings>;
 
 export class SettingsStore {
   #current = $state<Settings | null>(null);
   #saveError = $state<string | null>(null);
-  #confirmed: Settings | null = null;
-  #confirmedRequest = 0;
-  #latestRequest = 0;
-  #latestFailed = false;
+  #saved: Settings | null = null;
+  #latest = 0;
+  #turn: Promise<unknown> = Promise.resolve();
   readonly #save: SaveSettings;
 
   constructor(save: SaveSettings) {
@@ -30,58 +34,49 @@ export class SettingsStore {
 
   load(settings: Settings): void {
     this.#current = settings;
-    this.#confirmed = settings;
+    this.#saved = settings;
   }
 
   async update(change: Partial<Settings>): Promise<boolean> {
     if (!this.#current) {
       return false;
     }
-    const request = this.#latestRequest + 1;
+    const request = this.#latest + 1;
     const next: Settings = { ...this.#current, ...change };
-    this.#latestRequest = request;
-    this.#latestFailed = false;
+    this.#latest = request;
     this.#current = next;
     try {
-      this.#confirm(request, await this.#save(next));
+      this.#saved = await this.#saveInTurn(next);
+      this.#settle(request, null);
       return true;
     } catch (error) {
-      this.#reject(request, String(error));
+      this.#settle(request, String(error));
       return false;
     }
   }
 
-  #confirm(request: number, saved: Settings): void {
-    if (request < this.#confirmedRequest) {
-      return;
-    }
-    this.#confirmed = saved;
-    this.#confirmedRequest = request;
-    if (request === this.#latestRequest) {
-      this.#current = saved;
-      this.#saveError = null;
-    } else if (this.#latestFailed) {
-      this.#current = saved;
-    }
+  #saveInTurn(settings: Settings): Promise<Settings> {
+    const saving = this.#turn.then(() => this.#save(settings));
+    this.#turn = saving.catch(() => undefined);
+    return saving;
   }
 
-  #reject(request: number, message: string): void {
-    if (request !== this.#latestRequest) {
-      return;
+  #settle(request: number, error: string | null): void {
+    if (request === this.#latest) {
+      this.#current = this.#saved;
+      this.#saveError = error;
     }
-    this.#latestFailed = true;
-    this.#current = this.#confirmed;
-    this.#saveError = message;
   }
 }
 
 class AppStore {
   snapshot = $state<Snapshot | null>(null);
+  log = $state.raw<ShipLog | null>(null);
   info = $state<AppInfo | null>(null);
   view = $state<View>("monitor");
   systemDark = $state(true);
   setup = $state<SetupAudience | null>(null);
-  pendingSetting = $state<string | null>(null);
+  pendingSetting = $state.raw<PendingSetting | null>(null);
   readonly #settings = new SettingsStore(backend.saveSettings);
 
   get settings(): Settings | null {
@@ -97,18 +92,25 @@ class AppStore {
   }
 
   async start(): Promise<() => void> {
-    const unlisten = await backend.onSnapshot((next) => {
-      this.snapshot = next;
-    });
-    const [snapshot, settings, info] = await Promise.all([
+    const listeners = await Promise.all([
+      backend.onSnapshot((next) => {
+        this.snapshot = next;
+      }),
+      backend.onShipLog((next) => {
+        this.log = next;
+      }),
+    ]);
+    const [snapshot, settings, info, log] = await Promise.all([
       backend.snapshot(),
       backend.settings(),
       backend.appInfo(),
+      backend.shipLog(),
     ]);
     this.snapshot = this.snapshot ?? snapshot;
+    this.log = this.log ?? log;
     this.#settings.load(settings);
     this.info = info;
-    return unlisten;
+    return () => listeners.forEach((stop) => stop());
   }
 
   update(change: Partial<Settings>): Promise<boolean> {
@@ -116,7 +118,12 @@ class AppStore {
   }
 
   revealSetting(key: string): void {
-    this.pendingSetting = key;
+    this.pendingSetting = { key, marked: true };
+    this.view = "settings";
+  }
+
+  leaveColumns(): void {
+    this.pendingSetting = { key: "columns", marked: false };
     this.view = "settings";
   }
 }

@@ -36,6 +36,7 @@ notify-debouncer-full = "0.8"
 roxmltree = "0.21"
 regex = "1"
 futures = "0.3"
+time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 wows_replays = "=0.46.0"
 wowsunpack = { version = "=0.45.0", default-features = false, features = ["vfs-mmap"] }
 gettext = "0.4.0"

@@ -105,8 +105,10 @@
     if (toast) {
       toasts.show(toast);
     }
-    if (outcome.openNotes) {
+    if (outcome.opens === "notes") {
       app.revealSetting("releaseNotes");
+    } else if (outcome.opens === "columns") {
+      app.view = "columns";
     }
   }
 </script>

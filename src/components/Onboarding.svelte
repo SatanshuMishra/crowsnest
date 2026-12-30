@@ -1,7 +1,7 @@
 <script lang="ts" module>
-  import type { Wash } from "../lib/intro";
+  import type { Destination, Wash } from "../lib/intro";
 
-  type Closing = "finished" | "closed" | "notes";
+  type Closing = "finished" | "closed" | Destination;
 
   const CAPTION = "Each choice applies straight away.";
   const STEP_WASHES: readonly Wash[] = ["teal", "violet", "green"];
@@ -83,6 +83,7 @@
     }
     return points.length > 0 ? `${id}-body ${id}-points` : `${id}-body`;
   });
+  const link = $derived(feature?.link ?? null);
   const notesLink = $derived(notesLinkOn(pages, index));
   const mark = $derived(page?.kind === "appearance" && page.step.keys.includes("highlight"));
   const isFirst = $derived(index === 0);
@@ -132,7 +133,7 @@
 
   function onanimationend(event: AnimationEvent) {
     if (closing && event.animationName.endsWith("card-out")) {
-      onclose({ changed, openNotes: closing === "notes" });
+      onclose({ changed, opens: closing === "finished" || closing === "closed" ? null : closing });
     }
   }
 </script>
@@ -224,9 +225,18 @@
                 {/each}
               </ul>
             {/if}
-            {#if notesLink}
-              <div class="notes-link">
-                <Button variant="ghost" onclick={() => close("notes")}>See all release notes</Button>
+            {#if link || notesLink}
+              <div class="links" class:quiet={link === null}>
+                {#if link}
+                  {@const opens = link.opens}
+                  <Button onclick={() => close(opens)}>
+                    {link.label}
+                    <Icon name="next" />
+                  </Button>
+                {/if}
+                {#if notesLink}
+                  <Button variant="ghost" onclick={() => close("notes")}>See all release notes</Button>
+                {/if}
               </div>
             {/if}
           </div>
@@ -503,8 +513,14 @@
     color: var(--text-faint);
   }
 
-  .notes-link {
+  .links {
     display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+  }
+
+  .links.quiet {
     margin-top: var(--space-3);
     margin-left: calc(var(--space-3) * -1);
   }

@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.11.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.10.0...v1.11.0) (2026-12-30)
+
+
+### Features
+
+* **app:** open the ship log, clans and sorting from the main window ([fd8dad6](https://github.com/SatanshuMishra/crowsnest/commit/fd8dad600b11376dbffb3a74383e7f15e67c3e90))
+* **clan:** gather a clan's members and their averages ([b1a5f3b](https://github.com/SatanshuMishra/crowsnest/commit/b1a5f3b3b7b8a43b54a8b724979deafde640fad8))
+* **clan:** show a clan's averages and members in a sheet ([7dc279f](https://github.com/SatanshuMishra/crowsnest/commit/7dc279f48091439f9ed59c943ae7f3e6a47a78c0))
+* **columns:** choose, order and sort the columns of the battle table ([b8cc07b](https://github.com/SatanshuMishra/crowsnest/commit/b8cc07bac3c4dd60c566fa712164341388366e17))
+* **intro:** announce the 1.11.0 columns, ship log and clan details ([8e8b579](https://github.com/SatanshuMishra/crowsnest/commit/8e8b57991f8c070bc6d45f1c590a80937d6c17dc))
+* **log:** keep a log of the ship being played ([a5e8341](https://github.com/SatanshuMishra/crowsnest/commit/a5e8341b7371fcc7bc86daa47a3971d263f03c1f))
+* **log:** show the ship log as a page of its own ([b0fa455](https://github.com/SatanshuMishra/crowsnest/commit/b0fa455e5ae37fd800dad665dec11c0da1326981))
+* sort and choose columns, a ship log and clan details ([5d6a47a](https://github.com/SatanshuMishra/crowsnest/commit/5d6a47a7333b68fff4f0d731a20c004d8321aef0))
+* **stats:** read every statistic, clan and ship log for the window ([89d1fbf](https://github.com/SatanshuMishra/crowsnest/commit/89d1fbfeed2db7fbd3057f1a6ec5b9e8aa8b22f1))
+
+
+### Bug Fixes
+
+* **columns:** keep both teams side by side with karma at the opening window width ([0852bb7](https://github.com/SatanshuMishra/crowsnest/commit/0852bb71a2c3bc523f7730f704863164eff96291))
+* **columns:** keep the focused checkbox clear of the column picker heading ([6ba1867](https://github.com/SatanshuMishra/crowsnest/commit/6ba1867b20a376922ce301dcd55d7fe21120ac08))
+* **columns:** read karma from Wargaming's player profile service ([dd3190d](https://github.com/SatanshuMishra/crowsnest/commit/dd3190d94cad2bea306125aed5c323588262c755))
+* **log:** match a battle the player rejoined to its row ([2bf6f7b](https://github.com/SatanshuMishra/crowsnest/commit/2bf6f7b501504aec9d928a4385a03710ecd6cabb))
+* **ship-log:** name maps the way the game does ([6d01e7d](https://github.com/SatanshuMishra/crowsnest/commit/6d01e7d9a745e07244e296cbe6c10fc231df0519))
+* **stats:** leave capture and defence points out of clan battles ([86c7790](https://github.com/SatanshuMishra/crowsnest/commit/86c77902e44af68e3ea5c1d1de096e68478dd44c))
+
 ## [1.10.0](https://github.com/SatanshuMishra/crowsnest/compare/v1.9.0...v1.10.0) (2026-12-14)
 
 

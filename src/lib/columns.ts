@@ -409,7 +409,7 @@ export function presetOf(ids: readonly string[]): string | null {
 }
 
 const CELL_PADDING_REM = 0.625;
-const NAMES_REM = 12.75;
+const NAMES_REM = 12.5;
 const ROOMY_NAMES_REM = 16.5;
 const ROOT_FONT_PX = 16;
 

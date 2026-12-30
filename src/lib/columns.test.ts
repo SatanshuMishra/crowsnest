@@ -99,9 +99,12 @@ describe("presetOf", () => {
 });
 
 describe("sitsSideBySide", () => {
+  const KARMA_FOR_FRAGS = [...DEFAULT_COLUMNS.filter((column) => column !== "ship.frags"), "account.karma"];
+
   it.each([
     ["the standard columns in the window Crowsnest opens with", DEFAULT_COLUMNS, 1280, "normal", true],
     ["the standard columns in the smallest window", DEFAULT_COLUMNS, 960, "normal", false],
+    ["karma for frags in that window after a move between screens", KARMA_FOR_FRAGS, 1279, "normal", true],
     ["one column in the smallest window", ["ship.battles"], 960, "normal", true],
     ["large text in the window Crowsnest opens with", DEFAULT_COLUMNS, 1280, "large", false],
     ["large text on a full HD screen", DEFAULT_COLUMNS, 1920, "large", true],

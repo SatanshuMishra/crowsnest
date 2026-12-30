@@ -138,15 +138,14 @@ describe("romanNumeral", () => {
 });
 
 describe("mapName", () => {
-  it("strips the number prefix and turns underscores into spaces", () => {
-    expect(mapName("38_Canada")).toBe("Canada");
-    expect(mapName("17_NA_fault_line")).toBe("NA fault line");
-    expect(mapName("50_Gold_harbor")).toBe("Gold harbor");
-  });
-
-  it("falls back to the map path when the display name is empty", () => {
-    expect(mapName("", "spaces/38_Canada")).toBe("Canada");
-    expect(mapName("  ", "")).toBe(MISSING);
+  it.each([
+    ["the name players see in the game", "56_AngelWings", "", "Sunset Isles"],
+    ["that name also when only the map path is known", "", "spaces/38_Canada", "Shatter"],
+    ["a readable form of a map newer than this version", "99_Gold_harbor", "", "Gold harbor"],
+    ["the words of a new map written as one", "98_FrozenBay", "", "Frozen Bay"],
+    ["nothing for a battle with no map", "  ", "", MISSING],
+  ])("gives %s", (_, displayName, path, expected) => {
+    expect(mapName(displayName, path)).toBe(expected);
   });
 });
 

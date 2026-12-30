@@ -160,9 +160,9 @@ describe("sessionChange", () => {
 
 describe("entry labels", () => {
   it.each([
-    ["a win afloat", {}, ["Canada", "Win", "Survived"]],
+    ["a win afloat", {}, ["Shatter", "Win", "Survived"]],
     ["a loss on an unknown map", { map: null, wins: 0, survived: 0 }, ["–", "Loss", "Sunk"]],
-    ["a draw", { wins: 0, draws: 1 }, ["Canada", "Draw", "Survived"]],
+    ["a draw", { wins: 0, draws: 1 }, ["Shatter", "Draw", "Survived"]],
     ["several battles as counts", { map: null, battles: 3, wins: 2, survived: 0 }, ["3 battles", "2 won", "0 survived"]],
   ])("read %s", (_, change, labels) => {
     const read = entry(change);

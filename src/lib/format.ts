@@ -1,3 +1,4 @@
+import { GAME_MAP_NAMES } from "./mapNames";
 import type { Region, ShipClass, StatMode, StatSource } from "./types";
 
 export const MISSING = "–";
@@ -215,9 +216,14 @@ export function romanNumeral(value: number): string {
 
 export function mapName(displayName: string, mapPath = ""): string {
   const source = displayName.trim() || (mapPath.trim().split("/").pop() ?? "");
+  const known = GAME_MAP_NAMES[source];
+  if (known) {
+    return known;
+  }
   const name = source
     .replace(/^\d+_/, "")
     .replace(/_+/g, " ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/\s+/g, " ")
     .trim();
   return name || MISSING;

@@ -55,7 +55,7 @@ const CLAN: Splits = Splits {
     div2: &[],
     div3: &[],
     records_damage: true,
-    records_objectives: true,
+    records_objectives: false,
 };
 
 pub fn splits(mode: StatMode) -> Splits {
@@ -274,11 +274,9 @@ mod tests {
         let everything = (Some(50_000.0), Some(15_000.0), Some(30.0));
         assert_eq!(shown(StatMode::Random), everything);
         assert_eq!(shown(StatMode::Coop), everything);
-        assert_eq!(shown(StatMode::Clan), everything);
-        assert_eq!(
-            shown(StatMode::Ranked),
-            (Some(50_000.0), Some(15_000.0), None)
-        );
+        let no_objectives = (Some(50_000.0), Some(15_000.0), None);
+        assert_eq!(shown(StatMode::Clan), no_objectives);
+        assert_eq!(shown(StatMode::Ranked), no_objectives);
         assert_eq!(shown(StatMode::Operations), (None, None, None));
     }
 

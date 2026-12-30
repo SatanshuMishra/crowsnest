@@ -125,6 +125,7 @@
 
   .options {
     padding: var(--space-5) var(--space-5) var(--space-6);
+    scroll-padding-top: calc(var(--picker-top) + var(--space-6) + var(--space-3));
     border-left: 1px solid var(--border);
   }
 

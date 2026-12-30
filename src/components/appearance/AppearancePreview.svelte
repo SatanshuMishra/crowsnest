@@ -24,7 +24,7 @@
   data-density={settings.density}
   inert
 >
-  <TeamTable side="allies" title="Sample team" {players} {settings} summary={false} {marked} onopen={() => undefined} />
+  <TeamTable side="allies" title="Sample team" {players} {settings} summary={false} {marked} />
 </div>
 
 <style>

@@ -138,10 +138,10 @@ export function optionFor<K extends AppearanceKey>(key: K, value: AppearanceValu
 }
 
 const MARKED_COLUMNS: Record<HighlightStat, string> = {
-  personalRating: "shipRating",
-  shipWinRate: "shipWinRate",
-  accountWinRate: "accountWinRate",
-  averageDamage: "shipDamage",
+  personalRating: "ship.personalRating",
+  shipWinRate: "ship.winRate",
+  accountWinRate: "account.winRate",
+  averageDamage: "ship.damage",
 };
 
 export function markedColumn(settings: Pick<Settings, "highlight" | "highlightStat">): string | null {

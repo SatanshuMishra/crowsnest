@@ -47,3 +47,30 @@ export function placePopover(anchor: Edges, viewport: Viewport, size: Size): Pla
     maxHeight: Math.max(side === "below" ? below : above, 0),
   };
 }
+
+export interface Beside {
+  top: number;
+  left: number;
+  width: number;
+}
+
+export function placeBeside(anchor: Edges, viewport: Viewport, size: Size, gap: number): Beside {
+  const width = Math.min(size.width, viewport.width - viewport.margin * 2);
+  const right = anchor.right + gap;
+  const left = anchor.left - gap - width;
+  const highest = viewport.top + viewport.margin;
+  const lowest = viewport.height - viewport.margin - size.height;
+  const level = clamp(anchor.top, highest, lowest);
+  if (right + width <= viewport.width - viewport.margin) {
+    return { top: level, left: right, width };
+  }
+  if (left >= viewport.margin) {
+    return { top: level, left, width };
+  }
+  const under = anchor.bottom + gap;
+  return {
+    top: under <= lowest ? under : clamp(anchor.top - gap - size.height, highest, lowest),
+    left: clamp(anchor.left, viewport.margin, viewport.width - width - viewport.margin),
+    width,
+  };
+}

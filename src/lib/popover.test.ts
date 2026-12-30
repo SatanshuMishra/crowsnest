@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placePopover } from "./popover";
+import { placeBeside, placePopover } from "./popover";
 
 const viewport = { width: 1280, height: 760, top: 52, margin: 16 };
 const size = { width: 580, height: 320 };
@@ -33,5 +33,19 @@ describe("placePopover", () => {
   it("never runs past the right edge", () => {
     const placement = placePopover({ top: 200, bottom: 240, left: 900, right: 1300 }, viewport, size);
     expect(placement.left + placement.width).toBe(1264);
+  });
+});
+
+describe("placeBeside", () => {
+  const tip = { width: 260, height: 120 };
+
+  it.each([
+    ["right of the anchor when there is room", { top: 200, bottom: 230, left: 300, right: 500 }, { top: 200, left: 508 }],
+    ["left of an anchor near the right edge", { top: 200, bottom: 230, left: 900, right: 1200 }, { top: 200, left: 632 }],
+    ["under an anchor with no room beside it", { top: 200, bottom: 230, left: 100, right: 1200 }, { top: 238, left: 100 }],
+    ["above such an anchor at the foot of the window", { top: 700, bottom: 730, left: 100, right: 1200 }, { top: 572, left: 100 }],
+    ["higher than an anchor whose tip would run off the window", { top: 700, bottom: 730, left: 300, right: 500 }, { top: 624, left: 508 }],
+  ])("opens %s", (_, anchor, place) => {
+    expect(placeBeside(anchor, viewport, tip, 8)).toEqual({ ...place, width: 260 });
   });
 });

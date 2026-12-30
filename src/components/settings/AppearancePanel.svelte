@@ -2,7 +2,9 @@
   import AppearanceSetting from "./AppearanceSetting.svelte";
   import SettingsGroup from "./SettingsGroup.svelte";
   import Button from "../ui/Button.svelte";
+  import Icon from "../ui/Icon.svelte";
   import type { AppearanceKey } from "../../lib/appearance";
+  import { MAX_COLUMNS, chosenColumns } from "../../lib/columns";
   import { preview } from "../../lib/preview.svelte";
   import { app } from "../../lib/state.svelte";
   import type { Settings } from "../../lib/types";
@@ -15,11 +17,14 @@
   let { settings, found }: Props = $props();
   const id = $props.id();
 
+  const ROWS_AND_COLUMNS = "Rows and columns";
   const GROUPS: readonly (readonly [string, readonly AppearanceKey[]])[] = [
     ["Theme and size", ["theme", "textSize", "density"]],
     ["Colour", ["palette", "coloredValues"]],
-    ["Rows", ["highlight", "highlightStat", "showClanTags"]],
+    [ROWS_AND_COLUMNS, ["highlight", "highlightStat", "showClanTags"]],
   ];
+
+  const columnCount = $derived(chosenColumns(settings.columns).length);
 
   function openTour() {
     preview.clear();
@@ -32,11 +37,25 @@
     {#each keys as key (key)}
       <AppearanceSetting {key} {settings} found={found === key} />
     {/each}
+    {#if title === ROWS_AND_COLUMNS}
+      <div class="linked" data-setting="columns" data-found={found === "columns" || undefined}>
+        <div>
+          <p class="label">Columns</p>
+          <p class="description" id="{id}-columns">
+            The statistics each table shows. You use {columnCount} of {MAX_COLUMNS}.
+          </p>
+        </div>
+        <Button aria-describedby="{id}-columns" onclick={() => (app.view = "columns")}>
+          Customize columns
+          <Icon name="next" />
+        </Button>
+      </div>
+    {/if}
   </SettingsGroup>
 {/each}
 
 <SettingsGroup title="Tour">
-  <div class="tour" data-setting="tour" data-found={found === "tour" || undefined}>
+  <div class="linked" data-setting="tour" data-found={found === "tour" || undefined}>
     <div>
       <p class="label">Appearance tour</p>
       <p class="description" id="{id}-description">Walk through the appearance options with a live preview.</p>
@@ -46,7 +65,7 @@
 </SettingsGroup>
 
 <style>
-  .tour {
+  .linked {
     display: flex;
     flex-wrap: wrap;
     align-items: center;

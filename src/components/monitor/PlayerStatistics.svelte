@@ -16,11 +16,11 @@
     lineValue,
     sheetSplits,
     splitNote,
-    type Split,
-    type StatScope,
+    type LineKind,
   } from "../../lib/team";
+  import type { StatScope } from "../../lib/columns";
   import { statTier, tiersApply } from "../../lib/tiers";
-  import type { ExpectedStats, Player, Settings, StatLine, StatSource } from "../../lib/types";
+  import type { ExpectedStats, Player, Settings, Split, StatLine, StatSource } from "../../lib/types";
 
   interface Props {
     player: Player;
@@ -48,7 +48,7 @@
     columns: LineColumn[];
   }
 
-  const ALL_ROWS: ReadonlyArray<{ kind: StatKind; name: string }> = [
+  const ALL_ROWS: ReadonlyArray<{ kind: LineKind; name: string }> = [
     { kind: "battles", name: "Battles" },
     { kind: "winRate", name: "Win rate" },
     { kind: "personalRating", name: "Personal rating" },

@@ -1,13 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsStore, app } from "./state.svelte";
-import type { Settings } from "./types";
+import type { Settings, ShipLog } from "./types";
 
 const backend = vi.hoisted(() => ({
   saveSettings: vi.fn(),
   onSnapshot: vi.fn(),
+  onShipLog: vi.fn(),
   snapshot: vi.fn(),
   settings: vi.fn(),
   appInfo: vi.fn(),
+  shipLog: vi.fn(),
 }));
 
 vi.mock("./backend", () => ({ backend }));
@@ -27,11 +29,24 @@ const initial: Settings = {
   teamAverage: "mean",
   soloStats: false,
   showClanTags: true,
+  columns: [],
+  ownColumns: [],
+  sort: null,
   alwaysOnTop: false,
   closeToTray: false,
   checkForUpdates: true,
   introSeen: 0,
   welcomePending: false,
+};
+
+const emptyLog: ShipLog = {
+  state: { kind: "none" },
+  count: { kind: "playing" },
+  playerName: null,
+  ship: null,
+  mode: "random",
+  expected: null,
+  sheets: [],
 };
 
 interface SaveRequest {
@@ -48,13 +63,14 @@ function mockedBackend() {
         requests.push({ settings, resolve, reject });
       }),
   );
-  const request = (index: number): SaveRequest => {
-    const found = requests[index];
-    if (!found) {
-      throw new Error(`No save request ${index}`);
-    }
-    return found;
-  };
+  const request = (index: number): Promise<SaveRequest> =>
+    vi.waitFor(() => {
+      const found = requests[index];
+      if (!found) {
+        throw new Error(`No save request ${index}`);
+      }
+      return found;
+    });
   return { save, request };
 }
 
@@ -70,7 +86,7 @@ describe("SettingsStore", () => {
     const store = loadedStore(save);
     const saving = store.update({ applicationId: "ABC" });
     expect(store.current?.applicationId).toBe("ABC");
-    request(0).resolve({ ...initial, applicationId: "abc" });
+    (await request(0)).resolve({ ...initial, applicationId: "abc" });
     await expect(saving).resolves.toBe(true);
     expect(store.current?.applicationId).toBe("abc");
     expect(store.saveError).toBeNull();
@@ -81,54 +97,44 @@ describe("SettingsStore", () => {
     const store = loadedStore(save);
     const dark = { ...initial, theme: "dark" } as const;
     const first = store.update({ theme: "dark" });
-    request(0).resolve(dark);
+    (await request(0)).resolve(dark);
     await first;
     const second = store.update({ density: "compact" });
-    request(1).reject("disk full");
+    (await request(1)).reject("disk full");
     await expect(second).resolves.toBe(false);
     expect(store.current).toEqual(dark);
     expect(store.saveError).toBe("disk full");
   });
 
-  it("rolls back past a change that is still unconfirmed", async () => {
+  it("saves one change at a time, each with the changes before it", async () => {
     const { save, request } = mockedBackend();
     const store = loadedStore(save);
     const first = store.update({ theme: "dark" });
     const second = store.update({ density: "compact" });
-    expect(request(1).settings).toMatchObject({ theme: "dark", density: "compact" });
-    request(1).reject("disk full");
-    await second;
-    expect(store.current).toEqual(initial);
-    expect(store.saveError).toBe("disk full");
-    request(0).resolve({ ...initial, theme: "dark" });
+    const opening = await request(0);
+    expect(save).toHaveBeenCalledTimes(1);
+    opening.resolve({ ...initial, theme: "dark" });
     await first;
+    expect(store.current).toEqual({ ...initial, theme: "dark", density: "compact" });
+    const closing = await request(1);
+    expect(closing.settings).toEqual({ ...initial, theme: "dark", density: "compact" });
+    closing.reject("disk full");
+    await second;
     expect(store.current).toEqual({ ...initial, theme: "dark" });
     expect(store.saveError).toBe("disk full");
   });
 
-  it("ignores a success that arrives after a newer request", async () => {
+  it("keeps quiet about a failed change once a later one saved it", async () => {
     const { save, request } = mockedBackend();
     const store = loadedStore(save);
     const first = store.update({ theme: "dark" });
     const second = store.update({ density: "compact" });
     const newest = { ...initial, theme: "dark", density: "compact" } as const;
-    request(1).resolve(newest);
-    await second;
-    request(0).resolve({ ...initial, theme: "dark" });
-    await first;
+    (await request(0)).reject("disk full");
+    await expect(first).resolves.toBe(false);
     expect(store.current).toEqual(newest);
-  });
-
-  it("ignores a failure that arrives after a newer request", async () => {
-    const { save, request } = mockedBackend();
-    const store = loadedStore(save);
-    const first = store.update({ theme: "dark" });
-    const second = store.update({ density: "compact" });
-    const newest = { ...initial, theme: "dark", density: "compact" } as const;
-    request(1).resolve(newest);
+    (await request(1)).resolve(newest);
     await second;
-    request(0).reject("disk full");
-    await first;
     expect(store.current).toEqual(newest);
     expect(store.saveError).toBeNull();
   });
@@ -137,10 +143,10 @@ describe("SettingsStore", () => {
     const { save, request } = mockedBackend();
     const store = loadedStore(save);
     const failed = store.update({ theme: "dark" });
-    request(0).reject("disk full");
+    (await request(0)).reject("disk full");
     await failed;
     const saved = store.update({ theme: "light" });
-    request(1).resolve({ ...initial, theme: "light" });
+    (await request(1)).resolve({ ...initial, theme: "light" });
     await saved;
     expect(store.current?.theme).toBe("light");
     expect(store.saveError).toBeNull();
@@ -156,11 +162,16 @@ describe("SettingsStore", () => {
 });
 
 describe("app", () => {
-  it("saves settings through the backend after start", async () => {
+  beforeEach(() => {
     backend.onSnapshot.mockResolvedValue(() => undefined);
+    backend.onShipLog.mockResolvedValue(() => undefined);
     backend.snapshot.mockResolvedValue({ phase: "waiting", install: null, battle: null, notice: null });
     backend.settings.mockResolvedValue(initial);
     backend.appInfo.mockResolvedValue({ version: "0.1.0", hasBundledApplicationId: true });
+    backend.shipLog.mockResolvedValue(emptyLog);
+  });
+
+  it("saves settings through the backend after start", async () => {
     backend.saveSettings.mockRejectedValue("disk full");
     await app.start();
     await expect(app.update({ theme: "dark" })).resolves.toBe(false);
@@ -169,9 +180,19 @@ describe("app", () => {
     expect(app.saveError).toBe("disk full");
   });
 
+  it("keeps a ship log sent while it starts over the older one it asked for", async () => {
+    const sent: ShipLog = { ...emptyLog, state: { kind: "ready" } };
+    backend.onShipLog.mockImplementation(async (handler: (log: ShipLog) => void) => {
+      handler(sent);
+      return () => undefined;
+    });
+    await app.start();
+    expect(app.log).toEqual(sent);
+  });
+
   it("opens Settings at the one setting a player asked to see", () => {
     app.revealSetting("releaseNotes");
     expect(app.view).toBe("settings");
-    expect(app.pendingSetting).toBe("releaseNotes");
+    expect(app.pendingSetting).toEqual({ key: "releaseNotes", marked: true });
   });
 });

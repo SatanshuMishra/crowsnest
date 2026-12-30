@@ -38,3 +38,8 @@ export function playerLinks(region: Region | null, stats: PlayerStats, name: str
     { id: "wows-karma", label: "wows-karma.com", url: wowsKarmaUrl(region, accountId, name) },
   ];
 }
+
+export function wowsNumbersClanUrl(region: Region, clanId: number, tag: string, name: string): string {
+  const slug = encodeURIComponent(`${tag}-${name}`.replace(/\s+/g, "-"));
+  return `https://${SUBDOMAINS[region]}wows-numbers.com/clan/${clanId},${slug}/`;
+}

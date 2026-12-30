@@ -14,6 +14,7 @@
   import WindowPanel from "../components/settings/WindowPanel.svelte";
   import Icon from "../components/ui/Icon.svelte";
   import IconButton from "../components/ui/IconButton.svelte";
+  import SaveError from "../components/ui/SaveError.svelte";
   import { focusViewHeading } from "../lib/focus";
   import { preview } from "../lib/preview.svelte";
   import {
@@ -49,9 +50,9 @@
     }
   }
 
-  async function reveal(entry: SettingEntry) {
+  async function reveal(entry: SettingEntry, marked = true) {
     go(entry.section);
-    found = entry.key;
+    found = marked ? entry.key : null;
     await tick();
     const target = pane?.querySelector<HTMLElement>(`[data-setting="${entry.key}"]`);
     if (!pane || !target) {
@@ -64,15 +65,15 @@
   }
 
   $effect(() => {
-    const key = app.pendingSetting;
-    if (key === null) {
+    const pending = app.pendingSetting;
+    if (pending === null) {
       return;
     }
     untrack(() => {
       app.pendingSetting = null;
-      const entry = settingEntry(key);
+      const entry = settingEntry(pending.key);
       if (entry) {
-        void reveal(entry);
+        void reveal(entry, pending.marked);
       }
     });
   });
@@ -123,12 +124,7 @@
 
   <div class="pane" id={paneId} data-scroll-root bind:this={pane}>
     <div class="column">
-      {#if app.saveError}
-        <p class="save-error" role="alert">
-          <Icon name="error" />
-          <span>Your last change was not saved: {app.saveError}</span>
-        </p>
-      {/if}
+      <SaveError />
 
       <p class="visually-hidden" aria-live="polite">{searching ? resultsTitle(query, results.length) : ""}</p>
 
@@ -299,6 +295,7 @@
   }
 
   .pane {
+    position: relative;
     flex: 1;
     min-width: 0;
     padding: var(--space-5) var(--space-6) var(--space-6);
@@ -340,15 +337,6 @@
   .panel-body {
     display: grid;
     gap: var(--space-3);
-  }
-
-  .save-error {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-    margin: 0;
-    color: var(--danger);
-    font-size: var(--fs-md);
   }
 
   .result-head {

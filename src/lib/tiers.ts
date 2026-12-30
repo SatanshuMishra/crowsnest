@@ -1,3 +1,4 @@
+import type { StatScope } from "./columns";
 import { displayedValue, type StatKind } from "./format";
 import type { ExpectedStats, HighlightStat, StatLine, StatSource } from "./types";
 
@@ -81,6 +82,12 @@ const TIERED_KINDS: ReadonlySet<StatKind> = new Set<StatKind>(["winRate", "perso
 
 export function isTiered(kind: StatKind): boolean {
   return TIERED_KINDS.has(kind);
+}
+
+const RATED_ANYWHERE: ReadonlySet<StatKind> = new Set<StatKind>(["winRate", "personalRating"]);
+
+export function isTierable(scope: StatScope, kind: StatKind): boolean {
+  return RATED_ANYWHERE.has(kind) || (scope === "ship" && isTiered(kind));
 }
 
 export function tiersApply(source: StatSource): boolean {

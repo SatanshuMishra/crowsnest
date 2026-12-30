@@ -29,7 +29,12 @@
   --measure: 36rem;
   --nav-width: 15rem;
   --settings-width: 80rem;
+  --log-width: 88rem;
   --popover-width: 36.25rem;
+  --help-width: 20rem;
+  --column-options-width: clamp(23rem, 36vw, 31rem);
+  --sheet-width: 26rem;
+  --sheet-wide-width: 47rem;
   --onboarding-width: 46rem;
   --onboarding-height: 40rem;
   --onboarding-wide-width: 60rem;

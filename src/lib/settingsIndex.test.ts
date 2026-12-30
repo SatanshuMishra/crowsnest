@@ -12,6 +12,10 @@ describe("searchSettings", () => {
     expect(searchSettings("changelog").map((entry) => entry.key)).toEqual(["releaseNotes"]);
   });
 
+  it.each(["karma", "columns"])("reaches Customize columns through Appearance for %s", (query) => {
+    expect(searchSettings(query)).toContainEqual(expect.objectContaining({ key: "columns", section: "appearance" }));
+  });
+
   it("ignores case", () => {
     expect(searchSettings("THEME").map((entry) => entry.key)).toContain("theme");
   });

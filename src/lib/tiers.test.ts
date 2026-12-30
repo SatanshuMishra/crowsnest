@@ -7,6 +7,7 @@ import {
   damageTier,
   fragsTier,
   highlightTier,
+  isTierable,
   isTiered,
   personalRatingTier,
   ratio,
@@ -30,6 +31,7 @@ function line(change: Partial<StatLine>): StatLine {
     avgXp: 1200,
     survivalRate: 35,
     personalRating: 1200,
+    detail: null,
     ...change,
   };
 }
@@ -173,6 +175,14 @@ describe("statTier", () => {
     expect(isTiered("battles")).toBe(false);
     expect(isTiered("xp")).toBe(false);
     expect(isTiered("damage")).toBe(true);
+  });
+
+  it("rates damage and frags only in the ship itself, where an expected value exists", () => {
+    expect(isTierable("ship", "damage")).toBe(true);
+    expect(isTierable("class", "damage")).toBe(false);
+    expect(isTierable("account", "frags")).toBe(false);
+    expect(isTierable("class", "winRate")).toBe(true);
+    expect(isTierable("account", "personalRating")).toBe(true);
   });
 });
 

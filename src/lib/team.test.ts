@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { Player, PlayerStats, StatLine, StatSource } from "./types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { columnGroups } from "./columns";
+import type { Player, PlayerStats, StatDetail, StatLine, StatMode } from "./types";
 import {
   WEIGHT_CAP,
   absentKinds,
@@ -10,11 +11,12 @@ import {
   coverageLabel,
   hasSoloSplit,
   labelSuffix,
+  leftOutNote,
+  lineValue,
   sheetSplits,
   splitNote,
   median,
   playerLines,
-  statColumns,
   summarizeTeam,
 } from "./team";
 
@@ -28,6 +30,7 @@ function line(change: Partial<StatLine> = {}): StatLine {
     avgXp: 1200,
     survivalRate: 35,
     personalRating: 1200,
+    detail: null,
     ...change,
   };
 }
@@ -44,8 +47,12 @@ function loaded(change: Partial<Extract<PlayerStats, { kind: "loaded" }>> = {}):
     shipSolo: null,
     shipDiv2: null,
     shipDiv3: null,
+    sameClass: null,
+    sameClassSolo: null,
     shipState: "ready",
     createdAt: null,
+    karma: null,
+    communityKarma: null,
     ...change,
   };
 }
@@ -55,6 +62,7 @@ function player(stats: PlayerStats, name = "Captain"): Player {
     name,
     relation: "ally",
     clanTag: null,
+    clanId: null,
     ship: null,
     shipId: 1,
     expected: null,
@@ -72,15 +80,19 @@ describe("playerLines", () => {
 
   it("reads the solo lines when asked, falling back to the full lines", () => {
     const overallSolo = line({ winRate: 60 });
-    const stats = loaded({ overallSolo, shipSolo: null });
+    const sameClassSolo = line({ winRate: 70 });
+    const stats = loaded({ overallSolo, shipSolo: null, sameClass: line(), sameClassSolo });
     const lines = playerLines(stats, true);
     expect(lines?.overall).toBe(overallSolo);
+    expect(lines?.sameClass).toBe(sameClassSolo);
     expect(lines?.ship?.winRate).toBe(50);
     expect(playerLines(stats, false)?.overall.winRate).toBe(50);
+    expect(playerLines(stats, false)?.sameClass?.winRate).toBe(50);
   });
 
-  it("drops a ship line without battles", () => {
+  it("drops a ship or class line without battles", () => {
     expect(playerLines(loaded({ ship: line({ battles: 0 }) }), false)?.ship).toBeNull();
+    expect(playerLines(loaded({ sameClass: line({ battles: 0 }) }), false)?.sameClass).toBeNull();
     expect(playerLines(loaded({ ship: null }), false)?.ship).toBeNull();
   });
 });
@@ -91,6 +103,7 @@ describe("awaitsShipStats", () => {
   it("waits for every ship value and the personal rating built from ship stats", () => {
     expect(awaitsShipStats(pending, "ship", "winRate")).toBe(true);
     expect(awaitsShipStats(pending, "ship", null)).toBe(true);
+    expect(awaitsShipStats(pending, "class", "winRate")).toBe(true);
     expect(awaitsShipStats(pending, "account", "personalRating")).toBe(true);
   });
 
@@ -107,30 +120,76 @@ describe("awaitsShipStats", () => {
   });
 });
 
-describe("statColumns", () => {
-  it("lists the ship and account columns", () => {
-    const columns = statColumns("comfortable");
-    expect(columns.ship.map((column) => column.short)).toEqual(["Battles", "WR", "PR", "Dmg", "Frags", "XP"]);
-    expect(columns.account.map((column) => column.short)).toEqual(["Battles", "WR", "PR"]);
+describe("columnValue", () => {
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("hides frags and experience when compact", () => {
-    expect(statColumns("compact").ship.map((column) => column.kind)).toEqual([
-      "battles",
-      "winRate",
-      "personalRating",
-      "damage",
-    ]);
+  const lines = {
+    overall: line({ battles: 9000 }),
+    ship: line({ battles: 40 }),
+    sameClass: line({ battles: 700 }),
+    karma: 128,
+    communityKarma: -3,
+    createdAt: Date.UTC(2020, 0, 1) / 1000,
+  };
+
+  it("reads each scope from its own line", () => {
+    expect(columnValue({ scope: "ship", kind: "battles" }, lines)).toBe(40);
+    expect(columnValue({ scope: "class", kind: "battles" }, lines)).toBe(700);
+    expect(columnValue({ scope: "account", kind: "battles" }, lines)).toBe(9000);
+    expect(columnValue({ scope: "ship", kind: "battles" }, { ...lines, ship: null })).toBeNull();
   });
 
-  it("reads values from the matching line", () => {
-    const lines = { overall: line({ battles: 9000 }), ship: line({ avgDamage: 51234 }) };
-    const { ship, account } = statColumns("comfortable");
-    const damage = ship.find((column) => column.kind === "damage");
-    const battles = account.find((column) => column.kind === "battles");
-    expect(damage && columnValue(damage, lines)).toBe(51234);
-    expect(battles && columnValue(battles, lines)).toBe(9000);
-    expect(damage && columnValue(damage, { ...lines, ship: null })).toBeNull();
+  it("reads karma from the player and not from a line", () => {
+    expect(columnValue({ scope: "account", kind: "karma" }, lines)).toBe(128);
+    expect(columnValue({ scope: "account", kind: "communityKarma" }, lines)).toBe(-3);
+  });
+
+  it("counts the account age in years up to today", () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    expect(columnValue({ scope: "account", kind: "accountAge" }, lines)).toBeCloseTo(6, 2);
+    expect(columnValue({ scope: "account", kind: "accountAge" }, { ...lines, createdAt: null })).toBeNull();
+  });
+});
+
+describe("lineValue", () => {
+  const detail: StatDetail = {
+    killRatio: 1.5,
+    avgPlanes: 3,
+    avgSpotting: 21000,
+    avgPotential: 900000,
+    avgShipsSpotted: 2,
+    avgCapture: 12,
+    avgDefence: 8,
+    mainAccuracy: 31,
+    torpedoAccuracy: 7,
+    secondaryAccuracy: 24,
+    maxDamage: 210000,
+    maxFrags: 6,
+    maxXp: 3400,
+    maxPlanes: 40,
+  };
+
+  it.each([
+    ["survival", 35],
+    ["xp", 1200],
+    ["killRatio", 1.5],
+    ["planes", 3],
+    ["spotting", 21000],
+    ["potential", 900000],
+    ["shipsSpotted", 2],
+    ["capture", 12],
+    ["defence", 8],
+    ["mainAccuracy", 31],
+    ["maxPlanes", 40],
+  ] as const)("reads %s from its own field", (kind, value) => {
+    expect(lineValue(line({ detail }), kind)).toBe(value);
+  });
+
+  it("has no detailed value on a line without detail", () => {
+    expect(lineValue(line(), "spotting")).toBeNull();
+    expect(lineValue(line(), "maxDamage")).toBeNull();
   });
 });
 
@@ -220,55 +279,41 @@ describe("summarizeTeam", () => {
   });
 });
 
-describe("statColumns by table width", () => {
-  const kinds = (width: number) => statColumns("comfortable", width).ship.map((column) => column.kind);
-
-  it("shows every ship column in a wide table", () => {
-    expect(kinds(900)).toEqual(["battles", "winRate", "personalRating", "damage", "frags", "xp"]);
-  });
-
-  it("drops experience first as the table narrows", () => {
-    expect(kinds(780)).toEqual(["battles", "winRate", "personalRating", "damage", "frags"]);
-  });
-
-  it("drops frags too in a narrow table", () => {
-    expect(kinds(620)).toEqual(["battles", "winRate", "personalRating", "damage"]);
-  });
-
-  it("keeps the account columns at any width", () => {
-    expect(statColumns("comfortable", 400).account.map((column) => column.id)).toEqual([
-      "accountBattles",
-      "accountWinRate",
-      "accountRating",
-    ]);
-  });
-});
-
 describe("mode-aware columns and labels", () => {
-  const shipKinds = (source: StatSource) =>
-    statColumns("comfortable", Number.POSITIVE_INFINITY, absentKinds(source)).ship.map((column) => column.kind);
+  const chosen = [
+    "ship.battles",
+    "ship.personalRating",
+    "ship.damage",
+    "ship.capture",
+    "ship.defence",
+    "account.personalRating",
+    "account.xp",
+    "account.karma",
+  ];
+  const shown = (mode: StatMode) =>
+    columnGroups(chosen, absentKinds({ mode, fallback: false })).flatMap((group) => group.columns.map((column) => column.id));
 
-  it("keeps every column for modes played against other players", () => {
-    for (const mode of ["random", "ranked", "clan"] as const) {
-      expect(shipKinds({ mode, fallback: false })).toEqual(statColumns("comfortable").ship.map((column) => column.kind));
-    }
+  it.each<[StatMode, string[]]>([
+    ["random", []],
+    ["ranked", ["ship.capture", "ship.defence"]],
+    ["clan", []],
+    ["coop", ["ship.personalRating", "account.personalRating"]],
+    [
+      "operations",
+      ["ship.personalRating", "ship.damage", "ship.capture", "ship.defence", "account.personalRating"],
+    ],
+  ])("leaves out of a %s battle only the columns the game keeps nothing for", (mode, leftOut) => {
+    expect(shown(mode)).toEqual(chosen.filter((id) => !leftOut.includes(id)));
   });
 
-  it("drops the personal rating column when statistics are not rated", () => {
-    expect(shipKinds({ mode: "coop", fallback: false })).toEqual(["battles", "winRate", "damage", "frags", "xp"]);
-  });
-
-  it("drops the account personal rating column when statistics are not rated", () => {
-    const accountKinds = (source: StatSource) =>
-      statColumns("comfortable", Number.POSITIVE_INFINITY, absentKinds(source)).account.map((column) => column.kind);
-    expect(accountKinds({ mode: "random", fallback: false })).toEqual(["battles", "winRate", "personalRating"]);
-    expect(accountKinds({ mode: "coop", fallback: false })).toEqual(["battles", "winRate"]);
-    expect(accountKinds({ mode: "operations", fallback: false })).toEqual(["battles", "winRate"]);
-  });
-
-  it("drops damage and frags for operations, which Wargaming does not record", () => {
-    expect(shipKinds({ mode: "operations", fallback: false })).toEqual(["battles", "winRate", "xp"]);
-    expect(shipKinds({ mode: "random", fallback: true })).toContain("damage");
+  it("says which chosen statistics a battle leaves out, each once", () => {
+    expect(leftOutNote([...chosen, "account.capture"], { mode: "ranked", fallback: false })).toBe(
+      "Wargaming keeps no average capture points or average defence points for ranked battles, so this battle leaves that out.",
+    );
+    expect(leftOutNote(["ship.personalRating", "account.personalRating"], { mode: "coop", fallback: false })).toBe(
+      "Wargaming keeps no personal rating for co-op battles, so this battle leaves that out.",
+    );
+    expect(leftOutNote(chosen, { mode: "random", fallback: true })).toBeNull();
   });
 
   it("adds the mode and the solo split to spoken column names", () => {

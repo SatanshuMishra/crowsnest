@@ -1,29 +1,47 @@
 <script lang="ts">
   import StatCell from "./StatCell.svelte";
   import { divisionLetter, romanNumeral, shipClassBadge } from "../../lib/format";
-  import { awaitsShipStats, columnValue, playerLines, type ColumnGroups } from "../../lib/team";
-  import { highlightTier, isTiered, statTier, tierColor } from "../../lib/tiers";
-  import type { Player, Settings } from "../../lib/types";
+  import type { ColumnGroup, StatColumn } from "../../lib/columns";
+  import { awaitsShipStats, columnValue, playerLines, type PlayerLines } from "../../lib/team";
+  import { highlightTier, isTierable, statTier, tierColor } from "../../lib/tiers";
+  import type { CommunityKarmaState, Player, Settings } from "../../lib/types";
 
   interface Props {
+    rowKey: string;
     player: Player;
-    columns: ColumnGroups;
+    groups: readonly ColumnGroup[];
     settings: Settings;
     rated?: boolean;
     solo: boolean;
     suffix?: string;
+    communityKarma?: CommunityKarmaState;
     describedBy: string;
     onopen: (player: Player, row: HTMLTableRowElement) => void;
+    onclan: (player: Player, row: HTMLTableRowElement) => void;
   }
 
-  let { player, columns, settings, rated = true, solo, suffix = "", describedBy, onopen }: Props = $props();
+  let {
+    rowKey,
+    player,
+    groups,
+    settings,
+    rated = true,
+    solo,
+    suffix = "",
+    communityKarma = "ready",
+    describedBy,
+    onopen,
+    onclan,
+  }: Props = $props();
+
+  const MESSAGE_COLUMNS = 3;
 
   let row = $state<HTMLTableRowElement>();
 
   const stats = $derived(player.stats);
   const lines = $derived(playerLines(player.stats, solo));
-  const statCount = $derived(columns.ship.length + columns.account.length);
-  const allColumns = $derived([...columns.ship, ...columns.account]);
+  const allColumns = $derived(groups.flatMap((group) => group.columns));
+  const statCount = $derived(allColumns.length);
   const isMe = $derived(player.relation === "me");
   const division = $derived(player.division === null ? null : divisionLetter(player.division));
   const badge = $derived(player.ship ? shipClassBadge(player.ship.class) : null);
@@ -37,8 +55,39 @@
     }
   }
 
+  function openClan(event: MouseEvent) {
+    event.stopPropagation();
+    if (row) {
+      onclan(player, row);
+    }
+  }
+
+  function gapFor(group: ColumnGroup, found: PlayerLines): string | null {
+    if (group.scope === "account" || stats.kind !== "loaded") {
+      return null;
+    }
+    if (group.scope === "ship" ? found.ship : found.sameClass) {
+      return null;
+    }
+    if (stats.shipState === "unavailable") {
+      return "Ship stats unavailable";
+    }
+    return group.scope === "ship" ? "No battles in this ship" : "No battles in this class";
+  }
+
+  function missingReason(column: StatColumn): string | undefined {
+    if (column.kind !== "communityKarma") {
+      return undefined;
+    }
+    return communityKarma === "unavailable" ? "wows-karma.com did not answer" : "Not on wows-karma.com yet";
+  }
+
+  function expectedFor(column: StatColumn) {
+    return column.scope === "ship" ? player.expected : null;
+  }
+
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Enter" || event.key === " ") {
+    if (event.target === row && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
       open();
     }
@@ -48,6 +97,7 @@
 <tr
   bind:this={row}
   tabindex="0"
+  data-row={rowKey}
   class:me={isMe}
   class:edge={highlight !== null && settings.highlight === "edge"}
   class:fill={highlight !== null && settings.highlight === "fill"}
@@ -60,9 +110,15 @@
   <th scope="row" class="player">
     <span class="clip">
       {#if settings.showClanTags && player.clanTag}
-        <span class="clan">[{player.clanTag}]</span>
+        {#if player.clanId !== null}
+          <button type="button" class="clan" tabindex="-1" title="Open clan {player.clanTag}" onclick={openClan}>
+            [{player.clanTag}]
+          </button>
+        {:else}
+          <span class="clan">[{player.clanTag}]</span>
+        {/if}
       {/if}
-      <span class="name">{player.name}</span>
+      <span class="name" title={player.name}>{player.name}</span>
       {#if division}
         <span class="division" title="Division {division}" aria-hidden="true">({division})</span>
         <span class="visually-hidden">, division {division}</span>
@@ -80,13 +136,13 @@
           <span class="visually-hidden">{badge.name}</span>
         {/if}
         <span class="tier"><span class="visually-hidden">Tier </span>{romanNumeral(player.ship.tier)}</span>
-        <span class="ship-name">{player.ship.name}</span>
+        <span class="ship-name" title={badge ? `${player.ship.name}, ${badge.name}` : player.ship.name}>{player.ship.name}</span>
       </span>
     {:else}
       <span class="clip unknown" title="Ship id {player.shipId}">Unknown ship</span>
     {/if}
   </td>
-  {#if stats.kind === "pending"}
+  {#if statCount === 0}{:else if stats.kind === "pending"}
     {#each allColumns as column (column.id)}
       <StatCell kind={column.kind} label={column.name + suffix} pending />
     {/each}
@@ -101,40 +157,35 @@
       Unavailable<span class="visually-hidden">: {stats.reason}</span>
     </td>
   {:else if lines}
-    {#if lines.ship}
-      {#each columns.ship as column (column.id)}
-        {@const value = columnValue(column, lines)}
-        <StatCell
-          kind={column.kind}
-          label={column.name + suffix}
-          {value}
-          tier={rated ? statTier(column.kind, value, player.expected) : null}
-          rated={rated && isTiered(column.kind)}
-          colored={settings.coloredValues}
-        />
-      {/each}
-    {:else if stats.kind === "loaded" && stats.shipState === "pending"}
-      {#each columns.ship as column (column.id)}
-        <StatCell kind={column.kind} label={column.name + suffix} pending />
-      {/each}
-    {:else if stats.kind === "loaded" && stats.shipState === "unavailable"}
-      <td class="message" colspan={columns.ship.length} title="Wargaming did not return ship statistics. Press Refresh to try again.">
-        Ship stats unavailable
-      </td>
-    {:else}
-      <td class="message" colspan={columns.ship.length}>No battles in this ship</td>
-    {/if}
-    {#each columns.account as column (column.id)}
-      {@const value = columnValue(column, lines)}
-      <StatCell
-        kind={column.kind}
-        label={column.name + suffix}
-        {value}
-        tier={rated ? statTier(column.kind, value, null) : null}
-        rated={rated && isTiered(column.kind)}
-        colored={settings.coloredValues}
-        pending={awaitsShipStats(stats, column.scope, column.kind)}
-      />
+    {#each groups as group (group.scope)}
+      {@const gap = gapFor(group, lines)}
+      {@const waiting = stats.kind === "loaded" && awaitsShipStats(stats, group.scope, null)}
+      {#if gap !== null && !waiting && group.columns.length >= MESSAGE_COLUMNS}
+        <td
+          class="message"
+          colspan={group.columns.length}
+          title={gap === "Ship stats unavailable"
+            ? "Wargaming did not return ship statistics. Press Refresh to try again."
+            : undefined}
+        >
+          {gap}
+        </td>
+      {:else}
+        {#each group.columns as column (column.id)}
+          {@const value = columnValue(column, lines)}
+          <StatCell
+            kind={column.kind}
+            label={column.name + suffix}
+            {value}
+            missing={gap ?? missingReason(column)}
+            tier={rated ? statTier(column.kind, value, expectedFor(column)) : null}
+            rated={rated && isTierable(column.scope, column.kind)}
+            colored={settings.coloredValues}
+            pending={awaitsShipStats(stats, column.scope, column.kind) ||
+              (column.kind === "communityKarma" && communityKarma === "pending")}
+          />
+        {/each}
+      {/if}
     {/each}
   {/if}
 </tr>
@@ -165,7 +216,6 @@
   .me .name {
     font-weight: var(--weight-strong);
   }
-
 
   .fill > :global(*) {
     background-image: linear-gradient(
@@ -203,7 +253,7 @@
   .player,
   .ship {
     max-width: 0;
-    min-width: calc(var(--space-6) * 3);
+    min-width: calc(var(--space-6) * 2.5);
   }
 
   .player {
@@ -212,6 +262,18 @@
 
   .ship {
     width: 47%;
+  }
+
+  :global(.cramped) .player {
+    width: 60%;
+  }
+
+  :global(.cramped) .ship {
+    width: 40%;
+  }
+
+  :global(.cramped) .class-badge {
+    display: none;
   }
 
   .clip {
@@ -239,6 +301,28 @@
     font-size: var(--fs-xs);
   }
 
+  button.clan {
+    position: relative;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    transition: color var(--duration-fast) var(--ease-out);
+  }
+
+  button.clan::before {
+    position: absolute;
+    inset: calc(-0.5 * var(--row-height) + 0.7em) calc(-1 * var(--cell-pad));
+    content: "";
+  }
+
+  button.clan:hover {
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+
   .division {
     color: var(--division);
   }
@@ -260,7 +344,10 @@
   }
 
   .message {
+    max-width: 0;
+    overflow: hidden;
     color: var(--text-faint);
     font-size: var(--fs-sm);
+    text-overflow: ellipsis;
   }
 </style>

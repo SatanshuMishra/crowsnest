@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountIdOf, playerLinks, wowsKarmaUrl, wowsNumbersUrl } from "./links";
+import { accountIdOf, playerLinks, wowsKarmaUrl, wowsNumbersClanUrl, wowsNumbersUrl } from "./links";
 
 describe("wowsNumbersUrl", () => {
   it("uses the bare domain for EU and a regional subdomain elsewhere", () => {
@@ -18,6 +18,17 @@ describe("wowsKarmaUrl", () => {
     expect(wowsKarmaUrl("eu", 500123, "Captain_One")).toBe("https://wows-karma.com/player/500123,Captain_One/");
     expect(wowsKarmaUrl("na", 1001, "Skipper")).toBe("https://na.wows-karma.com/player/1001,Skipper/");
     expect(wowsKarmaUrl("asia", 2002, "Mate")).toBe("https://asia.wows-karma.com/player/2002,Mate/");
+  });
+});
+
+describe("wowsNumbersClanUrl", () => {
+  it("names the clan in the address and encodes what is not safe in a path", () => {
+    expect(wowsNumbersClanUrl("eu", 500123, "RAIN", "Rain on the  Deck")).toBe(
+      "https://wows-numbers.com/clan/500123,RAIN-Rain-on-the-Deck/",
+    );
+    expect(wowsNumbersClanUrl("na", 1001, "TIDE", "Ebb/Flow?")).toBe(
+      "https://na.wows-numbers.com/clan/1001,TIDE-Ebb%2FFlow%3F/",
+    );
   });
 });
 

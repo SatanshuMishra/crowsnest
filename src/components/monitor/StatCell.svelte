@@ -10,6 +10,7 @@
     rated?: boolean;
     colored?: boolean;
     pending?: boolean;
+    missing?: string;
   }
 
   let {
@@ -20,6 +21,7 @@
     rated = isTiered(kind),
     colored = false,
     pending = false,
+    missing = "No data",
   }: Props = $props();
 
   const COLOURED_KINDS: ReadonlySet<StatKind> = new Set<StatKind>(["winRate", "personalRating"]);
@@ -27,7 +29,7 @@
   const text = $derived(formatStat(kind, value));
   const spoken = $derived.by(() => {
     if (text === MISSING) {
-      return "No data";
+      return missing;
     }
     return rated ? `${text}, ${tierName(tier)}` : text;
   });
@@ -71,7 +73,7 @@
     display: inline-block;
     line-height: 1;
     border-radius: 2px;
-    background: var(--surface-hover);
+    background: var(--skeleton, var(--surface-hover));
     vertical-align: middle;
     animation: pulse calc(var(--duration-base) * 4) var(--ease-out) infinite alternate;
   }

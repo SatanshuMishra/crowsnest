@@ -1,10 +1,14 @@
 <script lang="ts">
   import PlayerRow from "./PlayerRow.svelte";
   import TeamSummary from "./TeamSummary.svelte";
+  import SortHead from "../ui/SortHead.svelte";
+  import { columnGroups, crampsNames, statHelp, textScale } from "../../lib/columns";
   import { fallbackReason, MISSING, RANDOM_SOURCE, sourceTag } from "../../lib/format";
-  import { absentKinds, hasSoloSplit, labelSuffix, statColumns } from "../../lib/team";
+  import { NO_ROWS, settledRows, slideRows } from "../../lib/rowMotion";
+  import { PLAYER_COLUMN, SHIP_COLUMN, sortApplies, sortRows, teamRows } from "../../lib/sort";
+  import { absentKinds, hasSoloSplit, labelSuffix } from "../../lib/team";
   import { tiersApply } from "../../lib/tiers";
-  import type { Player, Settings, StatSource } from "../../lib/types";
+  import type { ColumnSort, CommunityKarmaState, Player, Settings, StatSource } from "../../lib/types";
 
   interface Props {
     side: "allies" | "enemies";
@@ -15,7 +19,12 @@
     playing?: string;
     summary?: boolean;
     marked?: string | null;
-    onopen: (player: Player, row: HTMLTableRowElement) => void;
+    stacked?: boolean;
+    sort?: ColumnSort | null;
+    communityKarma?: CommunityKarmaState;
+    onsort?: (column: string) => void;
+    onopen?: (player: Player, row: HTMLTableRowElement) => void;
+    onclan?: (player: Player, row: HTMLTableRowElement) => void;
   }
 
   let {
@@ -27,24 +36,47 @@
     playing = MISSING,
     summary = true,
     marked = null,
-    onopen,
+    stacked = false,
+    sort = null,
+    communityKarma = "ready",
+    onsort = () => undefined,
+    onopen = () => undefined,
+    onclan = () => undefined,
   }: Props = $props();
   const id = $props.id();
 
+  let body = $state<HTMLTableSectionElement>();
+  let settled = NO_ROWS;
   let tableWidth = $state(0);
+
   const rated = $derived(tiersApply(source));
   const tag = $derived(sourceTag(source));
   const reason = $derived(fallbackReason(source, playing));
-  const columns = $derived(
-    statColumns(settings.density, tableWidth || Number.POSITIVE_INFINITY, absentKinds(source)),
-  );
-  const allColumns = $derived([...columns.ship, ...columns.account]);
+  const groups = $derived(columnGroups(settings.columns, absentKinds(source)));
+  const cramped = $derived(tableWidth > 0 && crampsNames(groups, tableWidth, textScale(settings.textSize)));
+  const allColumns = $derived(groups.flatMap((group) => group.columns));
   const solo = $derived(settings.soloStats && hasSoloSplit(source.mode));
   const suffix = $derived(labelSuffix(tag, solo));
+  const activeSort = $derived(sortApplies(sort, groups) ? sort : null);
+  const rows = $derived(sortRows(teamRows(players), activeSort, solo));
+  const order = $derived(rows.map((row) => row.key).join("\n"));
+
+  $effect.pre(() => {
+    void order;
+    settled = body ? settledRows(body) : NO_ROWS;
+  });
+
+  $effect(() => {
+    void order;
+    if (body) {
+      slideRows(body, settled);
+    }
+  });
 </script>
 
 <section
   class="team {side}"
+  class:stacked
   aria-labelledby={summary ? `${id}-title` : undefined}
   aria-label={summary ? undefined : title}
 >
@@ -56,34 +88,51 @@
     <p class="visually-hidden">{reason}</p>
   {/if}
   <div class="scroll" bind:clientWidth={tableWidth}>
-    <table>
+    <table class:cramped>
       <caption class="visually-hidden">{title}</caption>
       <colgroup span="2"></colgroup>
-      <colgroup span={columns.ship.length}></colgroup>
-      <colgroup span={columns.account.length}></colgroup>
+      {#each groups as group (group.scope)}
+        <colgroup span={group.columns.length}></colgroup>
+      {/each}
       <thead>
         <tr class="groups">
-          <th scope="col" rowspan="2" class="text-head player-head">Player</th>
-          <th scope="col" rowspan="2" class="text-head">Ship</th>
-          <th scope="colgroup" colspan={columns.ship.length} class="group" title={reason ?? undefined}>
-            This ship{#if tag}<span class="qualifier">{tag}</span>{/if}{#if solo}<span class="qualifier">Solo</span>{/if}
-          </th>
-          <th scope="colgroup" colspan={columns.account.length} class="group" title={reason ?? undefined}>
-            Account{#if tag}<span class="qualifier">{tag}</span>{/if}{#if solo}<span class="qualifier">Solo</span>{/if}
-          </th>
-        </tr>
-        <tr>
-          {#each allColumns as column (column.id)}
-            <th scope="col" class="num stat-head" class:marked={column.id === marked} title={column.name + suffix}>
-              <span aria-hidden="true">{column.short}</span>
-              <span class="visually-hidden">{column.name + suffix}{column.id === marked ? ", sets the row highlight" : ""}</span>
+          <SortHead column={PLAYER_COLUMN} short="Player" name="Player" sort={activeSort} align="start" rowspan={2} {onsort} />
+          <SortHead column={SHIP_COLUMN} short="Ship" name="Ship" title="Ship, by tier and name" sort={activeSort} align="start" rowspan={2} {onsort} />
+          {#each groups as group (group.scope)}
+            <th scope="colgroup" colspan={group.columns.length} class="group" title={reason ?? undefined}>
+              {group.label}{#if tag}<span class="qualifier">{tag}</span>{/if}{#if solo}<span class="qualifier">Solo</span>{/if}
             </th>
           {/each}
         </tr>
+        <tr>
+          {#each allColumns as column (column.id)}
+            <SortHead
+              column={column.id}
+              short={column.short}
+              name={column.name + suffix}
+              title="{column.name}{suffix}. {statHelp(column.kind)}"
+              sort={activeSort}
+              marked={column.id === marked}
+              {onsort}
+            />
+          {/each}
+        </tr>
       </thead>
-      <tbody>
-        {#each players as player, index (index)}
-          <PlayerRow {player} {columns} {settings} {rated} {solo} {suffix} describedBy="{id}-hint" {onopen} />
+      <tbody bind:this={body}>
+        {#each rows as row (row.key)}
+          <PlayerRow
+            rowKey={row.key}
+            player={row.player}
+            {groups}
+            {settings}
+            {rated}
+            {solo}
+            {suffix}
+            {communityKarma}
+            describedBy="{id}-hint"
+            {onopen}
+            {onclan}
+          />
         {:else}
           <tr>
             <td class="empty" colspan={2 + allColumns.length}>No players on this team.</td>
@@ -133,29 +182,12 @@
     white-space: nowrap;
   }
 
-  .text-head {
-    padding-bottom: var(--space-2);
-    text-align: left;
-    vertical-align: bottom;
-  }
-
   .group {
     padding-bottom: var(--space-1);
     border-bottom: 0;
     background: linear-gradient(var(--border-strong), var(--border-strong)) center bottom / calc(100% - var(--space-3)) 1px
       no-repeat var(--table-surface, var(--bg));
     text-align: center;
-  }
-
-  .stat-head {
-    padding-bottom: var(--space-2);
-    text-align: right;
-  }
-
-  .marked {
-    color: var(--text);
-    font-weight: var(--weight-strong);
-    box-shadow: inset 0 -2px 0 var(--text);
   }
 
   .qualifier {
@@ -174,9 +206,11 @@
     font-size: var(--fs-sm);
   }
 
-  @media (width < 1100px) {
-    .scroll {
-      overflow: visible;
-    }
+  .team:not(.stacked) .scroll {
+    --scroll-inset-top: 0px;
+  }
+
+  .stacked .scroll {
+    overflow: visible;
   }
 </style>

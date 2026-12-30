@@ -1114,6 +1114,7 @@ mod tests {
             name: name.into(),
             relation,
             clan_tag: None,
+            clan_id: None,
             ship,
             ship_id: SHIP_ID,
             expected: None,
@@ -1969,6 +1970,7 @@ mod tests {
             region: None,
             arena,
             stat_source: StatSource::RANDOM,
+            community_karma: crate::model::CommunityKarma::Off,
             allies: Team::of(Vec::new()),
             enemies: Team::of(Vec::new()),
         }

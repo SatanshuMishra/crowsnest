@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::hash::Hash;
 use std::iter;
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once, PoisonError};
 use std::time::Duration;
 
 use futures::future::try_join_all;
@@ -13,7 +14,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::body::{BodyError, MAX_RESPONSE_BYTES, read_limited};
-use crate::model::{Region, Ship, ShipClass, Totals};
+use crate::model::{Bests, Details, Region, Ship, ShipClass, Shots, Totals};
 
 const BATCH_SIZE: usize = 100;
 const SHIPS_PAGE_SIZE: usize = 100;
@@ -31,6 +32,26 @@ const TOTALS_FIELDS: [&str; 6] = [
     "frags",
     "xp",
 ];
+const RATING_FIELDS: [&str; 4] = ["battles", "wins", "damage_dealt", "frags"];
+const DETAIL_FIELDS: [&str; 15] = [
+    "planes_killed",
+    "damage_scouting",
+    "art_agro",
+    "torpedo_agro",
+    "ships_spotted",
+    "main_battery.shots",
+    "main_battery.hits",
+    "torpedoes.shots",
+    "torpedoes.hits",
+    "second_battery.shots",
+    "second_battery.hits",
+    "max_damage_dealt",
+    "max_frags_battle",
+    "max_xp",
+    "max_planes_killed",
+];
+const OBJECTIVE_FIELDS: [&str; 2] = ["capture_points", "dropped_capture_points"];
+const INVALID_FIELD: u16 = 407;
 const BLOCK_RETURNED_UNASKED: &str = "pvp";
 const SHIP_FIELDS: &str = "ship_id,name,tier,type,nation,is_premium,is_special";
 
@@ -58,13 +79,79 @@ pub enum WgError {
     BadRequest(String),
 }
 
-pub type StatBlocks = BTreeMap<String, Totals>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatBlocks(Vec<(Box<str>, Totals)>);
+
+impl StatBlocks {
+    pub fn get(&self, name: &str) -> Option<Totals> {
+        self.0
+            .iter()
+            .find(|(own, _)| own.as_ref() == name)
+            .map(|(_, totals)| *totals)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl IntoIterator for StatBlocks {
+    type Item = (String, Totals);
+    type IntoIter = std::vec::IntoIter<(String, Totals)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0
+            .into_iter()
+            .map(|(name, totals)| (name.into_string(), totals))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+}
+
+impl FromIterator<(String, Totals)> for StatBlocks {
+    fn from_iter<I: IntoIterator<Item = (String, Totals)>>(entries: I) -> StatBlocks {
+        let mut blocks: Vec<(Box<str>, Totals)> = entries
+            .into_iter()
+            .map(|(name, totals)| (name.into_boxed_str(), totals))
+            .collect();
+        blocks.sort_by(|(left, _), (right, _)| left.cmp(right));
+        blocks.shrink_to_fit();
+        StatBlocks(blocks)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    Rating,
+    Totals,
+    Details,
+    DetailsWithoutObjectives,
+}
+
+impl Depth {
+    fn fields(self) -> impl Iterator<Item = &'static str> {
+        let (basic, detail, objectives): (&[&str], &[&str], &[&str]) = match self {
+            Depth::Rating => (&RATING_FIELDS, &[], &[]),
+            Depth::Totals => (&TOTALS_FIELDS, &[], &[]),
+            Depth::Details => (&TOTALS_FIELDS, &DETAIL_FIELDS, &OBJECTIVE_FIELDS),
+            Depth::DetailsWithoutObjectives => (&TOTALS_FIELDS, &DETAIL_FIELDS, &[]),
+        };
+        basic.iter().chain(detail).chain(objectives).copied()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockRequest {
+    pub name: &'static str,
+    pub depth: Depth,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRecord {
     pub account_id: u64,
     pub hidden: bool,
     pub created_at: Option<i64>,
+    pub karma: Option<i64>,
     pub blocks: StatBlocks,
 }
 
@@ -80,6 +167,12 @@ pub struct ShipRecord {
     pub blocks: StatBlocks,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClanBadge {
+    pub id: u64,
+    pub tag: String,
+}
+
 #[derive(Clone)]
 pub struct WgClient {
     http: reqwest::Client,
@@ -87,6 +180,7 @@ pub struct WgClient {
     origin: Arc<str>,
     application_id: Arc<str>,
     limiter: Arc<RateLimiter>,
+    karma_retired: Arc<AtomicBool>,
 }
 
 impl WgClient {
@@ -106,6 +200,7 @@ impl WgClient {
             origin: Arc::from(origin),
             application_id: Arc::from(application_id),
             limiter: Arc::new(RateLimiter::new(MAX_STARTS_PER_WINDOW, RATE_WINDOW)),
+            karma_retired: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -144,21 +239,47 @@ impl WgClient {
         ids: &[u64],
         blocks: &[&str],
     ) -> Result<HashMap<u64, AccountRecord>, WgError> {
-        self.gather(account_info_requests(ids, blocks), parse_accounts)
+        if self.karma_retired.load(Ordering::SeqCst) {
+            return self.accounts_with(ids, blocks, Karma::Skipped).await;
+        }
+        match self.accounts_with(ids, blocks, Karma::Asked).await {
+            Err(WgError::Api {
+                code: INVALID_FIELD,
+                ..
+            }) => {
+                let without_karma = self.accounts_with(ids, blocks, Karma::Skipped).await;
+                if without_karma.is_ok() {
+                    log::info!("Wargaming no longer publishes karma; asking without it");
+                    self.karma_retired.store(true, Ordering::SeqCst);
+                }
+                without_karma
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn accounts_with(
+        &self,
+        ids: &[u64],
+        blocks: &[&str],
+        karma: Karma,
+    ) -> Result<HashMap<u64, AccountRecord>, WgError> {
+        self.gather(account_info_requests(ids, blocks, karma), parse_accounts)
             .await
     }
 
     pub async fn ship_stats(
         &self,
         account_id: u64,
-        blocks: &[&str],
+        blocks: &[BlockRequest],
     ) -> Result<Vec<ShipRecord>, WgError> {
         let payload = self.call(&ship_stats_request(account_id, blocks)).await?;
         parse_ship_stats(payload, account_id)
     }
 
-    pub async fn clan_tags(&self, ids: &[u64]) -> Result<HashMap<u64, String>, WgError> {
-        self.gather(clan_info_requests(ids), parse_clan_tags).await
+    pub async fn clan_badges(&self, ids: &[u64]) -> Result<HashMap<u64, ClanBadge>, WgError> {
+        self.gather(clan_membership_requests(ids), parse_clan_badges)
+            .await
     }
 
     pub async fn ships_page(&self, page_no: u32) -> Result<ShipsPage, WgError> {
@@ -179,7 +300,7 @@ impl WgClient {
         Ok(parts.into_iter().flatten().collect())
     }
 
-    async fn call(&self, request: &ApiRequest) -> Result<Payload, WgError> {
+    pub(super) async fn call(&self, request: &ApiRequest) -> Result<Payload, WgError> {
         if self.application_id.trim().is_empty() {
             return Err(WgError::InvalidApplicationId);
         }
@@ -379,14 +500,14 @@ impl RateLimiter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ApiRequest {
+pub(super) struct ApiRequest {
     section: &'static str,
     method: &'static str,
     params: Vec<(&'static str, String)>,
 }
 
 impl ApiRequest {
-    fn new(
+    pub(super) fn new(
         section: &'static str,
         method: &'static str,
         params: Vec<(&'static str, String)>,
@@ -445,7 +566,13 @@ fn account_list_requests(names: &[String]) -> Vec<ApiRequest> {
         .collect()
 }
 
-fn account_info_requests(ids: &[u64], blocks: &[&str]) -> Vec<ApiRequest> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Karma {
+    Asked,
+    Skipped,
+}
+
+fn account_info_requests(ids: &[u64], blocks: &[&str], karma: Karma) -> Vec<ApiRequest> {
     let prefixed: Vec<String> = blocks
         .iter()
         .map(|block| format!("statistics.{block}"))
@@ -459,7 +586,7 @@ fn account_info_requests(ids: &[u64], blocks: &[&str]) -> Vec<ApiRequest> {
                 with_extra(
                     vec![
                         ("account_id", joined(chunk)),
-                        ("fields", account_info_fields(&prefixed)),
+                        ("fields", account_info_fields(&prefixed, karma)),
                     ],
                     blocks,
                     "statistics.",
@@ -469,7 +596,8 @@ fn account_info_requests(ids: &[u64], blocks: &[&str]) -> Vec<ApiRequest> {
         .collect()
 }
 
-fn ship_stats_request(account_id: u64, blocks: &[&str]) -> ApiRequest {
+fn ship_stats_request(account_id: u64, blocks: &[BlockRequest]) -> ApiRequest {
+    let names: Vec<&str> = blocks.iter().map(|block| block.name).collect();
     ApiRequest::new(
         "ships",
         "stats",
@@ -478,13 +606,13 @@ fn ship_stats_request(account_id: u64, blocks: &[&str]) -> ApiRequest {
                 ("account_id", account_id.to_string()),
                 ("fields", ship_stats_fields(blocks)),
             ],
-            blocks,
+            &names,
             "",
         ),
     )
 }
 
-fn with_extra(
+pub(super) fn with_extra(
     params: Vec<(&'static str, String)>,
     blocks: &[&str],
     prefix: &str,
@@ -498,7 +626,7 @@ fn with_extra(
     params.into_iter().chain(extra).collect()
 }
 
-fn clan_info_requests(ids: &[u64]) -> Vec<ApiRequest> {
+fn clan_membership_requests(ids: &[u64]) -> Vec<ApiRequest> {
     ids.chunks(BATCH_SIZE)
         .map(|chunk| {
             ApiRequest::new(
@@ -526,36 +654,43 @@ fn joined(ids: &[u64]) -> String {
     ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",")
 }
 
-fn totals_fields(prefix: &str) -> impl Iterator<Item = String> {
-    TOTALS_FIELDS
-        .iter()
-        .map(move |field| format!("{prefix}.{field}"))
+fn block_fields(prefix: &str, depth: Depth) -> impl Iterator<Item = String> {
+    depth.fields().map(move |field| format!("{prefix}.{field}"))
 }
 
-fn account_info_fields(blocks: &[&str]) -> String {
+fn account_info_fields(blocks: &[&str], karma: Karma) -> String {
     ["account_id", "hidden_profile", "created_at"]
         .into_iter()
+        .chain((karma == Karma::Asked).then_some("karma"))
         .map(str::to_owned)
-        .chain(blocks.iter().flat_map(|block| totals_fields(block)))
+        .chain(
+            blocks
+                .iter()
+                .flat_map(|block| block_fields(block, Depth::Totals)),
+        )
         .collect::<Vec<_>>()
         .join(",")
 }
 
-fn ship_stats_fields(blocks: &[&str]) -> String {
+fn ship_stats_fields(blocks: &[BlockRequest]) -> String {
     iter::once("ship_id".to_owned())
-        .chain(blocks.iter().flat_map(|block| totals_fields(block)))
+        .chain(
+            blocks
+                .iter()
+                .flat_map(|block| block_fields(block.name, block.depth)),
+        )
         .collect::<Vec<_>>()
         .join(",")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-struct Meta {
+pub(super) struct Meta {
     page_total: Option<u32>,
     hidden: Option<Vec<u64>>,
 }
 
 impl Meta {
-    fn lists_hidden(&self, account_id: u64) -> bool {
+    pub(super) fn lists_hidden(&self, account_id: u64) -> bool {
         self.hidden
             .as_ref()
             .is_some_and(|hidden| hidden.contains(&account_id))
@@ -563,9 +698,9 @@ impl Meta {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Payload {
-    meta: Meta,
-    data: Value,
+pub(super) struct Payload {
+    pub(super) meta: Meta,
+    pub(super) data: Value,
 }
 
 #[derive(Deserialize)]
@@ -583,7 +718,7 @@ struct ApiErrorBody {
     message: Option<String>,
 }
 
-fn decode_envelope(body: &[u8]) -> Result<Payload, WgError> {
+pub(super) fn decode_envelope(body: &[u8]) -> Result<Payload, WgError> {
     let envelope: Envelope = serde_json::from_slice(body).map_err(not_an_envelope)?;
     match envelope.status.as_str() {
         "ok" => Ok(Payload {
@@ -621,7 +756,7 @@ fn decode_failure(error: serde_json::Error) -> WgError {
     WgError::Decode(error.to_string())
 }
 
-fn data_as<T: DeserializeOwned>(data: Value) -> Result<T, WgError> {
+pub(super) fn data_as<T: DeserializeOwned>(data: Value) -> Result<T, WgError> {
     serde_json::from_value(data).map_err(decode_failure)
 }
 
@@ -635,17 +770,83 @@ struct RawTotals {
     xp: Option<u64>,
 }
 
-impl From<RawTotals> for Totals {
-    fn from(raw: RawTotals) -> Totals {
-        Totals {
-            battles: raw.battles.unwrap_or_default(),
-            wins: raw.wins.unwrap_or_default(),
-            survived: raw.survived_battles.unwrap_or_default(),
-            damage: raw.damage_dealt.unwrap_or_default(),
-            frags: raw.frags.unwrap_or_default(),
-            xp: raw.xp.unwrap_or_default(),
+#[derive(Deserialize)]
+struct RawDetails {
+    planes_killed: Option<u64>,
+    damage_scouting: Option<u64>,
+    art_agro: Option<u64>,
+    torpedo_agro: Option<u64>,
+    ships_spotted: Option<u64>,
+    capture_points: Option<u64>,
+    dropped_capture_points: Option<u64>,
+    main_battery: Option<RawShots>,
+    torpedoes: Option<RawShots>,
+    second_battery: Option<RawShots>,
+    max_damage_dealt: Option<u64>,
+    max_frags_battle: Option<u64>,
+    max_xp: Option<u64>,
+    max_planes_killed: Option<u64>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+struct RawShots {
+    shots: Option<u64>,
+    hits: Option<u64>,
+}
+
+impl From<RawShots> for Shots {
+    fn from(raw: RawShots) -> Shots {
+        Shots {
+            fired: raw.shots.unwrap_or_default(),
+            hit: raw.hits.unwrap_or_default(),
         }
     }
+}
+
+impl RawDetails {
+    fn details(&self) -> Option<Details> {
+        let planes = self.planes_killed?;
+        Some(Details {
+            planes,
+            spotting: self.damage_scouting.unwrap_or_default(),
+            potential: self.art_agro.unwrap_or_default() + self.torpedo_agro.unwrap_or_default(),
+            ships_spotted: self.ships_spotted.unwrap_or_default(),
+            capture: self.capture_points.unwrap_or_default(),
+            defence: self.dropped_capture_points.unwrap_or_default(),
+            main_battery: self.main_battery.unwrap_or_default().into(),
+            torpedoes: self.torpedoes.unwrap_or_default().into(),
+            secondaries: self.second_battery.unwrap_or_default().into(),
+            bests: self.max_damage_dealt.map(|damage| Bests {
+                damage,
+                frags: self.max_frags_battle.unwrap_or_default(),
+                xp: self.max_xp.unwrap_or_default(),
+                planes: self.max_planes_killed.unwrap_or_default(),
+            }),
+        })
+    }
+}
+
+static ODD_DETAILS_LOGGED: Once = Once::new();
+
+pub(super) fn totals_in(block: &Value) -> Result<Totals, serde_json::Error> {
+    let basics = RawTotals::deserialize(block)?;
+    let details = RawDetails::deserialize(block)
+        .inspect_err(|error| {
+            ODD_DETAILS_LOGGED.call_once(|| {
+                log::warn!("Wargaming sent detailed statistics in an unexpected form: {error}")
+            });
+        })
+        .ok()
+        .and_then(|raw| raw.details());
+    Ok(Totals {
+        battles: basics.battles.unwrap_or_default(),
+        wins: basics.wins.unwrap_or_default(),
+        survived: basics.survived_battles.unwrap_or_default(),
+        damage: basics.damage_dealt.unwrap_or_default(),
+        frags: basics.frags.unwrap_or_default(),
+        xp: basics.xp.unwrap_or_default(),
+        details,
+    })
 }
 
 #[derive(Deserialize)]
@@ -658,6 +859,7 @@ struct RawListedAccount {
 struct RawAccount {
     hidden_profile: Option<bool>,
     created_at: Option<i64>,
+    karma: Option<i64>,
     statistics: Option<HashMap<String, Value>>,
 }
 
@@ -671,11 +873,7 @@ struct RawShipStats {
 fn stat_blocks(raw: HashMap<String, Value>) -> StatBlocks {
     raw.into_iter()
         .filter(|(_, value)| value.is_object())
-        .filter_map(|(name, value)| {
-            serde_json::from_value::<RawTotals>(value)
-                .ok()
-                .map(|totals| (name, Totals::from(totals)))
-        })
+        .filter_map(|(name, value)| totals_in(&value).ok().map(|totals| (name, totals)))
         .collect()
 }
 
@@ -686,6 +884,7 @@ struct RawClanMembership {
 
 #[derive(Deserialize)]
 struct RawClan {
+    clan_id: Option<u64>,
     tag: Option<String>,
 }
 
@@ -734,6 +933,7 @@ fn account_record(account_id: u64, raw: RawAccount, listed_hidden: bool) -> Acco
         account_id,
         hidden: raw.hidden_profile.unwrap_or_default() || listed_hidden,
         created_at: raw.created_at,
+        karma: raw.karma,
         blocks: stat_blocks(raw.statistics.unwrap_or_default()),
     }
 }
@@ -761,14 +961,15 @@ fn ship_record(raw: RawShipStats) -> ShipRecord {
     }
 }
 
-fn parse_clan_tags(payload: Payload) -> Result<HashMap<u64, String>, WgError> {
+fn parse_clan_badges(payload: Payload) -> Result<HashMap<u64, ClanBadge>, WgError> {
     let entries: Option<HashMap<u64, Option<RawClanMembership>>> = data_as(payload.data)?;
     Ok(entries
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(account_id, membership)| {
-            let tag = membership?.clan?.tag?;
-            (!tag.is_empty()).then_some((account_id, tag))
+            let clan = membership?.clan?;
+            let (id, tag) = (clan.clan_id?, clan.tag?);
+            (!tag.is_empty()).then_some((account_id, ClanBadge { id, tag }))
         })
         .collect())
 }
@@ -819,6 +1020,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::model::{Bests, Shots, StatMode};
+    use crate::modes::splits;
 
     const APPLICATION_ID: &str = "test-application-id";
     const ACCOUNT_LIST: &str = include_str!("fixtures/account_list.json");
@@ -869,6 +1072,16 @@ mod tests {
 
     const RANDOM_BLOCKS: [&str; 4] = ["pvp", "pvp_solo", "pvp_div2", "pvp_div3"];
 
+    fn basic(names: &[&'static str]) -> Vec<BlockRequest> {
+        names
+            .iter()
+            .map(|name| BlockRequest {
+                name,
+                depth: Depth::Totals,
+            })
+            .collect()
+    }
+
     fn blocks(entries: &[(&str, Totals)]) -> StatBlocks {
         entries
             .iter()
@@ -884,6 +1097,7 @@ mod tests {
             damage,
             frags,
             xp,
+            details: None,
         }
     }
 
@@ -1000,6 +1214,7 @@ mod tests {
                 account_id: 500_100_001,
                 hidden: false,
                 created_at: Some(1_420_070_400),
+                karma: None,
                 blocks: blocks(&[
                     (
                         "pvp",
@@ -1023,7 +1238,8 @@ mod tests {
                 account_id: 500_100_002,
                 hidden: true,
                 created_at: Some(1_451_606_400),
-                blocks: StatBlocks::new(),
+                karma: None,
+                blocks: StatBlocks::default(),
             }
         );
         assert_eq!(
@@ -1049,13 +1265,13 @@ mod tests {
                 ]),
             }
         );
-        assert!(!records[1].blocks.contains_key("pvp_solo"));
-        assert!(!records[2].blocks.contains_key("pvp_solo"));
-        assert!(!records[1].blocks.contains_key("pvp_div2"));
-        assert!(!records[2].blocks.contains_key("pvp_div3"));
+        assert!(records[1].blocks.get("pvp_solo").is_none());
+        assert!(records[2].blocks.get("pvp_solo").is_none());
+        assert!(records[1].blocks.get("pvp_div2").is_none());
+        assert!(records[2].blocks.get("pvp_div3").is_none());
         assert_eq!(
             records[2].blocks.get("pvp"),
-            Some(&totals(7, 4, 2, 361_000, 5, 8400))
+            Some(totals(7, 4, 2, 361_000, 5, 8400))
         );
     }
 
@@ -1089,14 +1305,21 @@ mod tests {
         assert_eq!(parse_ship_stats(empty, 500_100_009), Ok(Vec::new()));
     }
 
+    fn badge(id: u64, tag: &str) -> ClanBadge {
+        ClanBadge {
+            id,
+            tag: tag.to_owned(),
+        }
+    }
+
     #[test]
-    fn clan_tags_cover_only_players_in_a_clan() {
-        let tags = parse_clan_tags(payload(CLANS_ACCOUNTINFO)).expect("clan tags");
+    fn clan_badges_cover_only_players_in_a_clan() {
+        let badges = parse_clan_badges(payload(CLANS_ACCOUNTINFO)).expect("clan tags");
         assert_eq!(
-            tags,
+            badges,
             HashMap::from([
-                (500_100_001, "GULL".to_owned()),
-                (500_100_003, "-NF-".to_owned()),
+                (500_100_001, badge(500_200_001, "GULL")),
+                (500_100_003, badge(500_200_002, "-NF-")),
             ])
         );
     }
@@ -1187,8 +1410,8 @@ mod tests {
     #[test]
     fn account_and_clan_lookups_batch_ids_by_one_hundred() {
         let ids = account_ids(230);
-        let info = account_info_requests(&ids, &RANDOM_BLOCKS);
-        let clans = clan_info_requests(&ids);
+        let info = account_info_requests(&ids, &RANDOM_BLOCKS, Karma::Asked);
+        let clans = clan_membership_requests(&ids);
         for requests in [&info, &clans] {
             let batch_sizes: Vec<usize> = requests
                 .iter()
@@ -1207,7 +1430,8 @@ mod tests {
         assert!(fields.contains(&"statistics.pvp_solo.damage_dealt"));
         assert!(fields.contains(&"statistics.pvp_div2.wins"));
         assert!(fields.contains(&"statistics.pvp_div3.xp"));
-        assert_eq!(fields.len(), 27);
+        assert!(fields.contains(&"karma"));
+        assert_eq!(fields.len(), 28);
         assert_eq!(param(&clans[0], "extra"), Some("clan"));
         let url = request_url(&api_origin(Region::Asia), APPLICATION_ID, &clans[0]).expect("url");
         assert_eq!(url.host_str(), Some("api.worldofwarships.asia"));
@@ -1217,13 +1441,13 @@ mod tests {
     #[test]
     fn empty_inputs_need_no_requests() {
         assert!(account_list_requests(&[]).is_empty());
-        assert!(account_info_requests(&[], &RANDOM_BLOCKS).is_empty());
-        assert!(clan_info_requests(&[]).is_empty());
+        assert!(account_info_requests(&[], &RANDOM_BLOCKS, Karma::Asked).is_empty());
+        assert!(clan_membership_requests(&[]).is_empty());
     }
 
     #[test]
     fn ship_stats_request_asks_for_every_ship_of_one_account() {
-        let request = ship_stats_request(500_100_001, &RANDOM_BLOCKS);
+        let request = ship_stats_request(500_100_001, &basic(&RANDOM_BLOCKS));
         let url = request_url(&api_origin(Region::Eu), APPLICATION_ID, &request).expect("url");
         assert_eq!(url.host_str(), Some("api.worldofwarships.eu"));
         assert_eq!(url.path(), "/wows/ships/stats/");
@@ -1238,9 +1462,83 @@ mod tests {
     }
 
     #[test]
+    fn every_mode_asks_for_its_details_within_the_hundred_fields_wargaming_accepts() {
+        for mode in [
+            StatMode::Random,
+            StatMode::Ranked,
+            StatMode::Coop,
+            StatMode::Operations,
+            StatMode::Clan,
+        ] {
+            let request = ship_stats_request(1, &splits(mode).ship_request());
+            let fields = param(&request, "fields").unwrap_or_default();
+            let count = fields.split(',').count();
+            assert!(count <= 100, "{mode:?} asks for {count}");
+        }
+        let ranked = ship_stats_request(1, &splits(StatMode::Ranked).ship_request());
+        let ranked_fields = param(&ranked, "fields").unwrap_or_default();
+        assert!(ranked_fields.contains("rank_solo.damage_scouting"));
+        assert!(!ranked_fields.contains("capture_points"));
+    }
+
+    #[test]
+    fn a_detailed_block_reads_every_figure_and_adds_both_kinds_of_potential_damage() {
+        let body = r#"{"status":"ok","meta":{"count":1},"data":{"7":[{"ship_id":9,"pvp":{
+            "battles":2,"wins":1,"survived_battles":1,"damage_dealt":150000,"frags":3,"xp":2400,
+            "planes_killed":11,"damage_scouting":40000,"art_agro":900000,"torpedo_agro":100000,
+            "ships_spotted":5,"capture_points":80,"dropped_capture_points":20,
+            "main_battery":{"shots":300,"hits":90},"torpedoes":{"shots":10,"hits":1},
+            "second_battery":{"shots":40,"hits":8},
+            "max_damage_dealt":100000,"max_frags_battle":2,"max_xp":1500,"max_planes_killed":8}}]}}"#;
+        let records = parse_ship_stats(payload(body), 7).expect("ship stats");
+        assert_eq!(
+            records[0]
+                .blocks
+                .get("pvp")
+                .and_then(|totals| totals.details),
+            Some(Details {
+                planes: 11,
+                spotting: 40_000,
+                potential: 1_000_000,
+                ships_spotted: 5,
+                capture: 80,
+                defence: 20,
+                main_battery: Shots {
+                    fired: 300,
+                    hit: 90
+                },
+                torpedoes: Shots { fired: 10, hit: 1 },
+                secondaries: Shots { fired: 40, hit: 8 },
+                bests: Some(Bests {
+                    damage: 100_000,
+                    frags: 2,
+                    xp: 1_500,
+                    planes: 8,
+                }),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn accounts_still_load_once_wargaming_removes_the_karma_field() {
+        let refusal = error_body(407, "INVALID_FIELDS");
+        let server = Loopback::serving(vec![
+            json_answer(&refusal),
+            json_answer(ACCOUNT_INFO),
+            json_answer(ACCOUNT_INFO),
+        ]);
+        let client = server.client();
+        for _ in 0..2 {
+            let accounts = client.accounts(&[500_100_001], &["pvp"]).await;
+            assert!(accounts.is_ok_and(|found| found.contains_key(&500_100_001)));
+        }
+        assert_eq!(server.connections(), 3);
+    }
+
+    #[test]
     fn mode_blocks_other_than_random_totals_are_asked_for_as_extras() {
         let coop = ["pve", "pve_solo", "pvp"];
-        let info = account_info_requests(&account_ids(2), &coop);
+        let info = account_info_requests(&account_ids(2), &coop, Karma::Asked);
         assert_eq!(
             param(&info[0], "extra"),
             Some("statistics.pve,statistics.pve_solo")
@@ -1248,10 +1546,10 @@ mod tests {
         let fields = param(&info[0], "fields").unwrap_or_default();
         assert!(fields.contains("statistics.pve.damage_dealt"));
         assert!(fields.contains("statistics.pvp.battles"));
-        let ships = ship_stats_request(500_100_001, &coop);
+        let ships = ship_stats_request(500_100_001, &basic(&coop));
         assert_eq!(param(&ships, "extra"), Some("pve,pve_solo"));
         assert!(param(&ships, "fields").is_some_and(|fields| fields.contains("pve_solo.frags")));
-        let random_only = ship_stats_request(500_100_001, &["pvp"]);
+        let random_only = ship_stats_request(500_100_001, &basic(&["pvp"]));
         assert_eq!(param(&random_only, "extra"), None);
     }
 
@@ -1533,8 +1831,8 @@ mod tests {
         assert_send(client.verify_application_id());
         assert_send(client.account_ids(&[]));
         assert_send(client.accounts(&[], &RANDOM_BLOCKS));
-        assert_send(client.ship_stats(1, &RANDOM_BLOCKS));
-        assert_send(client.clan_tags(&[]));
+        assert_send(client.ship_stats(1, &[]));
+        assert_send(client.clan_badges(&[]));
         assert_send(client.ships_page(1));
     }
 
@@ -1562,7 +1860,7 @@ mod tests {
             client.accounts(&[], &RANDOM_BLOCKS).await,
             Ok(HashMap::new())
         );
-        assert_eq!(client.clan_tags(&[]).await, Ok(HashMap::new()));
+        assert_eq!(client.clan_badges(&[]).await, Ok(HashMap::new()));
     }
 
     #[tokio::test]

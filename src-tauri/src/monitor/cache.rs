@@ -113,8 +113,12 @@ mod tests {
             ship_solo: None,
             ship_div2: None,
             ship_div3: None,
+            same_class: None,
+            same_class_solo: None,
             ship_state: ShipStatsState::Ready,
             created_at: None,
+            karma: None,
+            community_karma: None,
         }
     }
 

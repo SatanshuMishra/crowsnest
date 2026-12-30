@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use crate::model::{StatMode, StatSource, Totals};
-use crate::wg::client::StatBlocks;
+use crate::model::{StatLine, StatMode, StatSource, Totals};
+use crate::wg::client::{BlockRequest, Depth, StatBlocks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Splits {
@@ -10,6 +10,7 @@ pub struct Splits {
     pub div2: &'static [&'static str],
     pub div3: &'static [&'static str],
     pub records_damage: bool,
+    pub records_objectives: bool,
 }
 
 const RANDOM: Splits = Splits {
@@ -18,6 +19,7 @@ const RANDOM: Splits = Splits {
     div2: &["pvp_div2"],
     div3: &["pvp_div3"],
     records_damage: true,
+    records_objectives: true,
 };
 
 const RANKED: Splits = Splits {
@@ -26,6 +28,7 @@ const RANKED: Splits = Splits {
     div2: &["rank_div2"],
     div3: &["rank_div3"],
     records_damage: true,
+    records_objectives: false,
 };
 
 const COOP: Splits = Splits {
@@ -34,6 +37,7 @@ const COOP: Splits = Splits {
     div2: &["pve_div2"],
     div3: &["pve_div3"],
     records_damage: true,
+    records_objectives: true,
 };
 
 const OPERATIONS: Splits = Splits {
@@ -42,6 +46,7 @@ const OPERATIONS: Splits = Splits {
     div2: &[],
     div3: &[],
     records_damage: false,
+    records_objectives: false,
 };
 
 const CLAN: Splits = Splits {
@@ -50,6 +55,7 @@ const CLAN: Splits = Splits {
     div2: &[],
     div3: &[],
     records_damage: true,
+    records_objectives: true,
 };
 
 pub fn splits(mode: StatMode) -> Splits {
@@ -66,6 +72,37 @@ impl Splits {
     pub fn blocks(self) -> Vec<&'static str> {
         distinct([self.all, self.solo, self.div2, self.div3].concat())
     }
+
+    pub fn ship_request(self) -> Vec<BlockRequest> {
+        self.blocks()
+            .into_iter()
+            .map(|name| BlockRequest {
+                name,
+                depth: self.depth_of(name),
+            })
+            .collect()
+    }
+
+    fn depth_of(self, name: &str) -> Depth {
+        let shown_in_columns = self.all.contains(&name) || self.solo.contains(&name);
+        match (
+            shown_in_columns,
+            self.records_damage,
+            self.records_objectives,
+        ) {
+            (true, true, true) => Depth::Details,
+            (true, true, false) => Depth::DetailsWithoutObjectives,
+            _ => Depth::Totals,
+        }
+    }
+
+    pub fn recorded(self, line: StatLine) -> StatLine {
+        match (self.records_damage, self.records_objectives) {
+            (false, _) => line.without_damage_and_frags(),
+            (true, false) => line.without_objectives(),
+            (true, true) => line,
+        }
+    }
 }
 
 fn distinct(names: Vec<&'static str>) -> Vec<&'static str> {
@@ -79,7 +116,7 @@ fn distinct(names: Vec<&'static str>) -> Vec<&'static str> {
 pub fn line(blocks: &StatBlocks, names: &[&str]) -> Option<Totals> {
     names
         .iter()
-        .filter_map(|name| blocks.get(*name).copied())
+        .filter_map(|name| blocks.get(name))
         .reduce(Totals::plus)
 }
 
@@ -144,6 +181,7 @@ pub fn settled_source<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Details;
 
     fn played(entries: &[(&str, u64)]) -> StatBlocks {
         entries
@@ -208,6 +246,40 @@ mod tests {
         ] {
             assert!(splits(mode).records_damage, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn a_line_shows_only_what_the_mode_records() {
+        let full = StatLine::from_totals(
+            Totals {
+                battles: 2,
+                damage: 100_000,
+                details: Some(Details {
+                    capture: 60,
+                    spotting: 30_000,
+                    ..Details::default()
+                }),
+                ..Totals::default()
+            },
+            None,
+        );
+        let shown = |mode| {
+            let line = splits(mode).recorded(full);
+            (
+                line.avg_damage,
+                line.detail.and_then(|detail| detail.avg_spotting),
+                line.detail.and_then(|detail| detail.avg_capture),
+            )
+        };
+        let everything = (Some(50_000.0), Some(15_000.0), Some(30.0));
+        assert_eq!(shown(StatMode::Random), everything);
+        assert_eq!(shown(StatMode::Coop), everything);
+        assert_eq!(shown(StatMode::Clan), everything);
+        assert_eq!(
+            shown(StatMode::Ranked),
+            (Some(50_000.0), Some(15_000.0), None)
+        );
+        assert_eq!(shown(StatMode::Operations), (None, None, None));
     }
 
     #[test]

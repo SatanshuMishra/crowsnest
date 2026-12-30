@@ -5,12 +5,14 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::AppState;
+use crate::clan::ClanReport;
 use crate::game::install;
 use crate::model::{
     CaptainImpacts, CaptainReport, GameInstall, InstallSource, Region, SkillCatalog, Snapshot,
 };
 use crate::settings::{Settings, bundled_application_id};
 use crate::shell;
+use crate::ship_log::ShipLog;
 use crate::wg::client::WgClient;
 
 #[tauri::command]
@@ -78,6 +80,7 @@ pub async fn verify_application_id(application_id: String, region: Region) -> Re
 #[tauri::command]
 pub fn refresh(state: State<'_, AppState>) {
     state.monitor.refresh();
+    state.monitor.refresh_ship_log();
 }
 
 #[tauri::command]
@@ -93,6 +96,31 @@ pub async fn captain_impacts(state: State<'_, AppState>) -> Result<CaptainImpact
 #[tauri::command]
 pub async fn skill_catalog(state: State<'_, AppState>, build: u32) -> Result<SkillCatalog, String> {
     state.monitor.skill_catalog(build).await
+}
+
+#[tauri::command]
+pub fn ship_log(state: State<'_, AppState>) -> ShipLog {
+    state.monitor.ship_log()
+}
+
+#[tauri::command]
+pub fn refresh_ship_log(state: State<'_, AppState>) {
+    state.monitor.refresh_ship_log();
+}
+
+#[tauri::command]
+pub async fn clan_report(
+    state: State<'_, AppState>,
+    clan_id: u64,
+    region: Region,
+    visit: u64,
+) -> Result<ClanReport, String> {
+    state.monitor.clan_report(clan_id, region, visit).await
+}
+
+#[tauri::command]
+pub fn leave_clan(state: State<'_, AppState>, visit: u64) {
+    state.monitor.leave_clan(visit);
 }
 
 #[derive(Debug, Clone, Serialize)]

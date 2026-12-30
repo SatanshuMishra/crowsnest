@@ -4,7 +4,8 @@ use std::hash::Hash;
 use crate::model::{ArenaVehicle, PlayerStats, StatMode, StatSource};
 use crate::modes;
 use crate::rating::expected::ExpectedValues;
-use crate::wg::client::{AccountRecord, ShipRecord, WgError, is_transient};
+use crate::wg::catalog::ShipCatalog;
+use crate::wg::client::{AccountRecord, ClanBadge, ShipRecord, WgError, is_transient};
 
 use super::heal::{
     ANSWER_RETRIES, Ask, Budget, Scope, Wanted, claim_batched, claim_each, first_pass_requests,
@@ -199,13 +200,13 @@ impl Answers {
     pub fn with_clans(
         self,
         asked: &[u64],
-        outcome: Result<HashMap<u64, String>, WgError>,
+        outcome: Result<HashMap<u64, ClanBadge>, WgError>,
     ) -> Answers {
         match outcome {
-            Ok(tags) => Answers {
+            Ok(badges) => Answers {
                 clans: self.clans.answering(asked, |_| true),
                 roster: Roster {
-                    clans: self.roster.clans.into_iter().chain(tags).collect(),
+                    clans: self.roster.clans.into_iter().chain(badges).collect(),
                     ..self.roster
                 },
                 ..self
@@ -228,7 +229,7 @@ impl Answers {
         }
     }
 
-    fn known_ids(&self) -> impl Iterator<Item = u64> + '_ {
+    pub fn known_ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.roster.ids_by_name.values().copied()
     }
 
@@ -322,8 +323,12 @@ impl Answers {
         vehicle: &ArenaVehicle,
         expected: Option<&ExpectedValues>,
         mode: StatMode,
+        catalog: &ShipCatalog,
     ) -> PlayerStats {
-        match self.roster.stats_for(vehicle, &self.ships, expected, mode) {
+        match self
+            .roster
+            .stats_for(vehicle, &self.ships, expected, mode, catalog)
+        {
             PlayerStats::NotFound => {
                 let name = vehicle.name.to_lowercase();
                 match self.roster.ids_by_name.get(&name) {
@@ -377,7 +382,8 @@ mod tests {
             account_id,
             hidden,
             created_at: None,
-            blocks: StatBlocks::from([(
+            karma: None,
+            blocks: StatBlocks::from_iter([(
                 "pvp".to_owned(),
                 Totals {
                     battles: 10,
@@ -435,7 +441,12 @@ mod tests {
         assert!(wanted.iter().all(|(_, ask)| *ask == Ask::First));
         assert_eq!(fresh.standing(&vehicle("Seen")), Standing::Waiting);
         assert_eq!(
-            fresh.row(&vehicle("Seen"), None, StatMode::Random),
+            fresh.row(
+                &vehicle("Seen"),
+                None,
+                StatMode::Random,
+                &ShipCatalog::default()
+            ),
             PlayerStats::Pending
         );
     }
@@ -450,7 +461,12 @@ mod tests {
         assert_eq!(answers.accounts_wanted(Scope::Automatic), [(5, Ask::Retry)]);
         assert_eq!(answers.standing(&vehicle("Seen")), Standing::Retrying);
         assert!(matches!(
-            answers.row(&vehicle("Seen"), None, StatMode::Random),
+            answers.row(
+                &vehicle("Seen"),
+                None,
+                StatMode::Random,
+                &ShipCatalog::default()
+            ),
             PlayerStats::Failed { .. }
         ));
         assert!(!answers.roster_loaded());
@@ -478,7 +494,12 @@ mod tests {
         let missed_once = Answers::default().with_names(&players, Ok(HashMap::new()));
         assert_eq!(missed_once.standing(&vehicle("Ghost")), Standing::Retrying);
         assert_eq!(
-            missed_once.row(&vehicle("Ghost"), None, StatMode::Random),
+            missed_once.row(
+                &vehicle("Ghost"),
+                None,
+                StatMode::Random,
+                &ShipCatalog::default()
+            ),
             PlayerStats::NotFound
         );
         let missed_twice = missed_once.with_names(&players, Ok(HashMap::new()));
@@ -515,7 +536,12 @@ mod tests {
         assert!(settled.accounts_wanted(Scope::Automatic).is_empty());
         assert_eq!(settled.standing(&vehicle("Seen")), Standing::Absent);
         assert_eq!(
-            settled.row(&vehicle("Seen"), None, StatMode::Random),
+            settled.row(
+                &vehicle("Seen"),
+                None,
+                StatMode::Random,
+                &ShipCatalog::default()
+            ),
             PlayerStats::NotFound
         );
     }
@@ -548,7 +574,12 @@ mod tests {
         assert!(settled.ships_wanted(Scope::Automatic).is_empty());
         assert_eq!(settled.standing(&vehicle("Seen")), Standing::Filled);
         assert!(matches!(
-            settled.row(&vehicle("Seen"), None, StatMode::Random),
+            settled.row(
+                &vehicle("Seen"),
+                None,
+                StatMode::Random,
+                &ShipCatalog::default()
+            ),
             PlayerStats::Loaded {
                 ship: None,
                 ship_state: ShipStatsState::Ready,
@@ -580,10 +611,19 @@ mod tests {
         assert_eq!(named.clans_wanted(Scope::Automatic), [(5, Ask::First)]);
         let failed = named.with_clans(&[5], Err(timed_out()));
         assert_eq!(failed.clans_wanted(Scope::Automatic), [(5, Ask::Retry)]);
-        let tagged = failed.with_clans(&[5], Ok(HashMap::from([(5, "NEST".to_owned())])));
+        let tagged = failed.with_clans(
+            &[5],
+            Ok(HashMap::from([(
+                5,
+                ClanBadge {
+                    id: 1_000,
+                    tag: "NEST".to_owned(),
+                },
+            )])),
+        );
         assert!(tagged.clans_wanted(Scope::Automatic).is_empty());
         assert_eq!(
-            tagged.roster.clans.get(&5).map(String::as_str),
+            tagged.roster.clans.get(&5).map(|clan| clan.tag.as_str()),
             Some("NEST")
         );
         assert_eq!(tagged.standing(&vehicle("Seen")), Standing::Waiting);

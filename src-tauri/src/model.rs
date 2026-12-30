@@ -207,7 +207,108 @@ impl StatSource {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
+pub struct Shots {
+    pub fired: u64,
+    pub hit: u64,
+}
+
+impl Shots {
+    pub fn plus(self, other: Shots) -> Shots {
+        Shots {
+            fired: self.fired + other.fired,
+            hit: self.hit + other.hit,
+        }
+    }
+
+    pub fn minus(self, earlier: Shots) -> Shots {
+        Shots {
+            fired: self.fired.saturating_sub(earlier.fired),
+            hit: self.hit.saturating_sub(earlier.hit),
+        }
+    }
+
+    pub fn accuracy(self) -> Option<f64> {
+        (self.fired > 0).then(|| self.hit as f64 / self.fired as f64 * 100.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Bests {
+    pub damage: u64,
+    pub frags: u64,
+    pub xp: u64,
+    pub planes: u64,
+}
+
+impl Bests {
+    pub fn highest(self, other: Bests) -> Bests {
+        Bests {
+            damage: self.damage.max(other.damage),
+            frags: self.frags.max(other.frags),
+            xp: self.xp.max(other.xp),
+            planes: self.planes.max(other.planes),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Details {
+    pub planes: u64,
+    pub spotting: u64,
+    pub potential: u64,
+    pub ships_spotted: u64,
+    pub capture: u64,
+    pub defence: u64,
+    pub main_battery: Shots,
+    pub torpedoes: Shots,
+    pub secondaries: Shots,
+    pub bests: Option<Bests>,
+}
+
+impl Details {
+    pub fn plus(self, other: Details) -> Details {
+        Details {
+            planes: self.planes + other.planes,
+            spotting: self.spotting + other.spotting,
+            potential: self.potential + other.potential,
+            ships_spotted: self.ships_spotted + other.ships_spotted,
+            capture: self.capture + other.capture,
+            defence: self.defence + other.defence,
+            main_battery: self.main_battery.plus(other.main_battery),
+            torpedoes: self.torpedoes.plus(other.torpedoes),
+            secondaries: self.secondaries.plus(other.secondaries),
+            bests: joined(self.bests, other.bests, Bests::highest),
+        }
+    }
+
+    pub fn minus(self, earlier: Details) -> Details {
+        Details {
+            planes: self.planes.saturating_sub(earlier.planes),
+            spotting: self.spotting.saturating_sub(earlier.spotting),
+            potential: self.potential.saturating_sub(earlier.potential),
+            ships_spotted: self.ships_spotted.saturating_sub(earlier.ships_spotted),
+            capture: self.capture.saturating_sub(earlier.capture),
+            defence: self.defence.saturating_sub(earlier.defence),
+            main_battery: self.main_battery.minus(earlier.main_battery),
+            torpedoes: self.torpedoes.minus(earlier.torpedoes),
+            secondaries: self.secondaries.minus(earlier.secondaries),
+            bests: None,
+        }
+    }
+}
+
+fn joined<T>(left: Option<T>, right: Option<T>, join: fn(T, T) -> T) -> Option<T> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(join(left, right)),
+        (left, right) => left.or(right),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Totals {
     pub battles: u64,
     pub wins: u64,
@@ -215,6 +316,7 @@ pub struct Totals {
     pub damage: u64,
     pub frags: u64,
     pub xp: u64,
+    pub details: Option<Details>,
 }
 
 impl Totals {
@@ -226,6 +328,23 @@ impl Totals {
             damage: self.damage + other.damage,
             frags: self.frags + other.frags,
             xp: self.xp + other.xp,
+            details: joined(self.details, other.details, Details::plus),
+        }
+    }
+
+    pub fn minus(self, earlier: Totals) -> Totals {
+        Totals {
+            battles: self.battles.saturating_sub(earlier.battles),
+            wins: self.wins.saturating_sub(earlier.wins),
+            survived: self.survived.saturating_sub(earlier.survived),
+            damage: self.damage.saturating_sub(earlier.damage),
+            frags: self.frags.saturating_sub(earlier.frags),
+            xp: self.xp.saturating_sub(earlier.xp),
+            details: match (self.details, earlier.details) {
+                (Some(now), Some(before)) => Some(now.minus(before)),
+                (now, None) if earlier.battles == 0 => now,
+                _ => None,
+            },
         }
     }
 
@@ -252,6 +371,52 @@ impl Totals {
     pub fn avg_xp(self) -> Option<f64> {
         self.per_battle(self.xp)
     }
+
+    fn kill_ratio(self) -> Option<f64> {
+        let sunk = self.battles.saturating_sub(self.survived);
+        (self.battles > 0).then(|| self.frags as f64 / sunk.max(1) as f64)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatDetail {
+    pub kill_ratio: Option<f64>,
+    pub avg_planes: Option<f64>,
+    pub avg_spotting: Option<f64>,
+    pub avg_potential: Option<f64>,
+    pub avg_ships_spotted: Option<f64>,
+    pub avg_capture: Option<f64>,
+    pub avg_defence: Option<f64>,
+    pub main_accuracy: Option<f64>,
+    pub torpedo_accuracy: Option<f64>,
+    pub secondary_accuracy: Option<f64>,
+    pub max_damage: Option<u64>,
+    pub max_frags: Option<u64>,
+    pub max_xp: Option<u64>,
+    pub max_planes: Option<u64>,
+}
+
+impl StatDetail {
+    fn of(totals: Totals, details: Details) -> StatDetail {
+        let bests = details.bests.filter(|_| totals.battles > 0);
+        StatDetail {
+            kill_ratio: totals.kill_ratio(),
+            avg_planes: totals.per_battle(details.planes),
+            avg_spotting: totals.per_battle(details.spotting),
+            avg_potential: totals.per_battle(details.potential),
+            avg_ships_spotted: totals.per_battle(details.ships_spotted),
+            avg_capture: totals.per_battle(details.capture),
+            avg_defence: totals.per_battle(details.defence),
+            main_accuracy: details.main_battery.accuracy(),
+            torpedo_accuracy: details.torpedoes.accuracy(),
+            secondary_accuracy: details.secondaries.accuracy(),
+            max_damage: bests.map(|bests| bests.damage),
+            max_frags: bests.map(|bests| bests.frags),
+            max_xp: bests.map(|bests| bests.xp),
+            max_planes: bests.map(|bests| bests.planes),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -265,6 +430,7 @@ pub struct StatLine {
     pub avg_xp: Option<f64>,
     pub survival_rate: Option<f64>,
     pub personal_rating: Option<f64>,
+    pub detail: Option<StatDetail>,
 }
 
 impl StatLine {
@@ -272,6 +438,18 @@ impl StatLine {
         StatLine {
             avg_damage: None,
             avg_frags: None,
+            detail: None,
+            ..self
+        }
+    }
+
+    pub fn without_objectives(self) -> StatLine {
+        StatLine {
+            detail: self.detail.map(|detail| StatDetail {
+                avg_capture: None,
+                avg_defence: None,
+                ..detail
+            }),
             ..self
         }
     }
@@ -286,6 +464,9 @@ impl StatLine {
             avg_xp: totals.avg_xp(),
             survival_rate: totals.survival_rate(),
             personal_rating,
+            detail: totals
+                .details
+                .map(|details| StatDetail::of(totals, details)),
         }
     }
 }
@@ -325,8 +506,12 @@ pub enum PlayerStats {
         ship_solo: Option<StatLine>,
         ship_div2: Option<StatLine>,
         ship_div3: Option<StatLine>,
+        same_class: Option<StatLine>,
+        same_class_solo: Option<StatLine>,
         ship_state: ShipStatsState,
         created_at: Option<i64>,
+        karma: Option<i64>,
+        community_karma: Option<i64>,
     },
 }
 
@@ -355,6 +540,7 @@ pub struct Player {
     pub name: String,
     pub relation: Relation,
     pub clan_tag: Option<String>,
+    pub clan_id: Option<u64>,
     pub ship: Option<Ship>,
     pub ship_id: u64,
     pub expected: Option<ExpectedStats>,
@@ -374,6 +560,16 @@ impl Team {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommunityKarma {
+    #[default]
+    Off,
+    Pending,
+    Ready,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Battle {
@@ -381,6 +577,7 @@ pub struct Battle {
     pub region: Option<Region>,
     pub arena: ArenaInfo,
     pub stat_source: StatSource,
+    pub community_karma: CommunityKarma,
     pub allies: Team,
     pub enemies: Team,
 }
@@ -635,7 +832,13 @@ mod tests {
 
     #[test]
     fn player_stats_fields_are_camel_case_on_the_wire() {
-        let line = StatLine::from_totals(Totals::default(), None);
+        let line = StatLine::from_totals(
+            Totals {
+                details: Some(Details::default()),
+                ..Totals::default()
+            },
+            None,
+        );
         let loaded = PlayerStats::Loaded {
             account_id: 7,
             overall: line,
@@ -646,8 +849,12 @@ mod tests {
             ship_solo: None,
             ship_div2: None,
             ship_div3: None,
+            same_class: None,
+            same_class_solo: None,
             ship_state: ShipStatsState::Unavailable,
             created_at: None,
+            karma: Some(12),
+            community_karma: Some(-3),
         };
         let json = serde_json::to_value(&loaded).unwrap();
         assert_eq!(json["kind"], "loaded");
@@ -658,6 +865,28 @@ mod tests {
         assert!(json.get("shipDiv3").is_some());
         assert!(json.get("createdAt").is_some());
         assert_eq!(json["shipState"], "unavailable");
+        assert!(json.get("sameClassSolo").is_some());
+        assert_eq!(json["karma"], 12);
+        assert_eq!(json["communityKarma"], -3);
+        let detail = json["overall"]["detail"].as_object().unwrap();
+        for name in [
+            "killRatio",
+            "avgPlanes",
+            "avgSpotting",
+            "avgPotential",
+            "avgShipsSpotted",
+            "avgCapture",
+            "avgDefence",
+            "mainAccuracy",
+            "torpedoAccuracy",
+            "secondaryAccuracy",
+            "maxDamage",
+            "maxFrags",
+            "maxXp",
+            "maxPlanes",
+        ] {
+            assert!(detail.contains_key(name), "{name}");
+        }
         let hidden = serde_json::to_value(PlayerStats::Hidden { account_id: 3 }).unwrap();
         assert_eq!(hidden["kind"], "hidden");
         assert_eq!(hidden["accountId"], 3);
@@ -818,5 +1047,121 @@ mod tests {
                 }]
             })
         );
+    }
+
+    fn seasoned(battles: u64, survived: u64, frags: u64, details: Details) -> Totals {
+        Totals {
+            battles,
+            survived,
+            frags,
+            details: Some(details),
+            ..Totals::default()
+        }
+    }
+
+    fn best_damage(damage: u64) -> Option<Bests> {
+        Some(Bests {
+            damage,
+            ..Bests::default()
+        })
+    }
+
+    #[test]
+    fn detailed_averages_divide_by_battles_and_shots_and_stay_empty_without_either() {
+        let line = StatLine::from_totals(
+            seasoned(
+                4,
+                1,
+                6,
+                Details {
+                    spotting: 80_000,
+                    main_battery: Shots {
+                        fired: 200,
+                        hit: 50,
+                    },
+                    bests: best_damage(120_000),
+                    ..Details::default()
+                },
+            ),
+            None,
+        );
+        let detail = line.detail.unwrap();
+        assert_eq!(detail.kill_ratio, Some(2.0));
+        assert_eq!(detail.avg_spotting, Some(20_000.0));
+        assert_eq!(detail.main_accuracy, Some(25.0));
+        assert_eq!(detail.torpedo_accuracy, None);
+        assert_eq!(detail.max_damage, Some(120_000));
+
+        let unplayed = StatLine::from_totals(seasoned(0, 0, 0, Details::default()), None);
+        assert_eq!(unplayed.detail, Some(StatDetail::default()));
+    }
+
+    #[test]
+    fn a_player_who_was_never_sunk_keeps_their_kills_as_the_ratio() {
+        let line = StatLine::from_totals(seasoned(3, 3, 5, Details::default()), None);
+        assert_eq!(line.detail.unwrap().kill_ratio, Some(5.0));
+    }
+
+    #[test]
+    fn adding_totals_sums_the_details_and_keeps_the_higher_best() {
+        let strong = seasoned(
+            1,
+            0,
+            0,
+            Details {
+                planes: 7,
+                bests: best_damage(200_000),
+                ..Details::default()
+            },
+        );
+        let weak = seasoned(
+            1,
+            0,
+            0,
+            Details {
+                planes: 2,
+                bests: best_damage(90_000),
+                ..Details::default()
+            },
+        );
+        let sum = weak.plus(strong).plus(Totals::default());
+        assert_eq!(sum.battles, 2);
+        let details = sum.details.unwrap();
+        assert_eq!(details.planes, 9);
+        assert_eq!(details.bests, best_damage(200_000));
+    }
+
+    #[test]
+    fn a_difference_of_totals_holds_only_what_was_added_and_claims_no_best() {
+        let before = seasoned(
+            10,
+            4,
+            12,
+            Details {
+                potential: 900_000,
+                bests: best_damage(150_000),
+                ..Details::default()
+            },
+        );
+        let after = seasoned(
+            11,
+            5,
+            14,
+            Details {
+                potential: 1_400_000,
+                bests: best_damage(180_000),
+                ..Details::default()
+            },
+        );
+        let added = after.minus(before);
+        assert_eq!((added.battles, added.survived, added.frags), (1, 1, 2));
+        assert_eq!(added.details.unwrap().potential, 500_000);
+        assert_eq!(added.details.unwrap().bests, None);
+        let without_details = Totals {
+            details: None,
+            ..before
+        };
+        assert_eq!(after.minus(without_details).details, None);
+        assert_eq!(after.minus(Totals::default()).details, after.details);
     }
 }

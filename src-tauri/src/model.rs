@@ -230,7 +230,7 @@ impl Totals {
     }
 
     fn per_battle(self, value: u64) -> Option<f64> {
-        (self.battles > 0).then(|| value as f64 / self.battles as f64)
+        (self.battles > 0).then_some(value as f64 / self.battles as f64)
     }
 
     pub fn win_rate(self) -> Option<f64> {

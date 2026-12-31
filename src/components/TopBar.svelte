@@ -146,7 +146,7 @@
   }
 </script>
 
-<header class={["top-bar", { sorted: activeSort !== null }]} use:windowDrag>
+<header class={["top-bar", { sorted: activeSort !== null }]} {@attach windowDrag}>
   <div class="match">
     {#if titled}
       <svelte:element

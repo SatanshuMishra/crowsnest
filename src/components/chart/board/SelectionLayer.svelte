@@ -52,7 +52,7 @@
     {:else if element.kind === "marker"}
       <Pinned at={element.at} {k}><circle r="17" class="select-ring" /></Pinned>
     {:else if element.kind === "text"}
-      {@const size = FONT_PX[element.size]}
+      {const size = $derived(FONT_PX[element.size])}
       <Pinned at={element.at} {k}>
         <rect x="-5" y={-size * 0.8} width={textWidth(element.text, size) + 10} height={size * 1.6} rx="3" class="select-ring" />
       </Pinned>
@@ -64,17 +64,17 @@
     {/if}
   {/each}
   {#if single?.kind === "ship"}
-    {@const extra = shipPx(shipSizeOf(single)) / 2 - 10}
-    {@const [hx, hy] = rotateHandleOffset(single.heading, ROTATE_REACH_PX + extra)}
-    {@const [sx, sy] = rotateHandleOffset(single.heading, 17 + extra)}
-    {@const [ex, ey] = rotateHandleOffset(single.heading, 29 + extra)}
+    {const extra = $derived(shipPx(shipSizeOf(single)) / 2 - 10)}
+    {const [hx, hy] = $derived(rotateHandleOffset(single.heading, ROTATE_REACH_PX + extra))}
+    {const [sx, sy] = $derived(rotateHandleOffset(single.heading, 17 + extra))}
+    {const [ex, ey] = $derived(rotateHandleOffset(single.heading, 29 + extra))}
     <Pinned at={[single.x, single.y]} {k}>
       <line x1={sx} y1={sy} x2={ex} y2={ey} class="rotate-stem" />
       <HandleDot cx={hx} cy={hy} r={5} variant="rotate" handle={{ id: single.id, type: "rotate", index: 0 }} />
     </Pinned>
   {/if}
   {#if lead && pivot}
-    {@const [tx, ty] = rotateHandleOffset(lead.heading, turnReach)}
+    {const [tx, ty] = $derived(rotateHandleOffset(lead.heading, turnReach))}
     <Pinned at={pivot} {k}>
       <line x1="0" y1="0" x2={tx} y2={ty} class="turn-stem" />
       <circle r="2.5" class="centre-dot" />

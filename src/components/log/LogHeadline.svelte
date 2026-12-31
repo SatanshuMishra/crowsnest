@@ -43,10 +43,10 @@
 <div class="figures">
   <dl>
     {#each shown as figure (figure.kind)}
-      {@const value = sheet.lines.all ? lineValue(sheet.lines.all, figure.kind) : null}
-      {@const tier = rated && ratedInShip(figure.kind) ? statTier(figure.kind, value, expected) : null}
-      {@const change = sessionChange(figure.kind, sheet)}
-      {@const usual = expectedValue(figure.kind)}
+      {const value = $derived(sheet.lines.all ? lineValue(sheet.lines.all, figure.kind) : null)}
+      {const tier = $derived(rated && ratedInShip(figure.kind) ? statTier(figure.kind, value, expected) : null)}
+      {const change = $derived(sessionChange(figure.kind, sheet))}
+      {const usual = $derived(expectedValue(figure.kind))}
       <div title={tier ? tierName(tier) : undefined}>
         <dt>{figure.name}</dt>
         <dd class="value num" style:color={settings.coloredValues && tier && COLOURED.has(figure.kind) ? tierColor(tier) : undefined}>

@@ -146,7 +146,7 @@
   }
 </script>
 
-<header class="top-bar" class:sorted={activeSort !== null} use:windowDrag>
+<header class={["top-bar", { sorted: activeSort !== null }]} {@attach windowDrag}>
   <div class="match">
     {#if titled}
       <svelte:element
@@ -172,8 +172,7 @@
 
   {#if status}
     <p
-      class="status"
-      class:connected={status.connected}
+      class={["status", { connected: status.connected }]}
       title={statusTitle}
       aria-live="polite"
       aria-atomic="true"

@@ -42,7 +42,7 @@
   }
 </script>
 
-<div class="field" class:disabled>
+<div class={["field", { disabled }]}>
   <div class="text">
     <span class="label" id="{id}-label">{label}</span>
     {#if description}

@@ -22,7 +22,7 @@
   const size = $derived(shipSizeOf(ship));
 </script>
 
-<g data-id={ship.id} class="el ship" class:hover data-side={ship.side}>
+<g data-id={ship.id} class={["el ship", { hover }]} data-side={ship.side}>
   {#if caption}
     <title>{caption}</title>
   {/if}

@@ -57,9 +57,7 @@
 {#if toast}
   {#key toast.id}
     <section
-      class="toast"
-      class:leaving={leaving === toast.id}
-      class:error={toast.tone === "error"}
+      class={["toast", { leaving: leaving === toast.id, error: toast.tone === "error" }]}
       aria-label="Notification"
       {@attach escapeCloses(toast)}
       onfocusin={rememberFocus}

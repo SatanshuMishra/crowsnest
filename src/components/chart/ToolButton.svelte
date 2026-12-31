@@ -19,8 +19,7 @@
 
 <button
   type="button"
-  class="dock-button"
-  class:active
+  class={["dock-button", { active }]}
   aria-pressed={active}
   aria-label={label}
   title={withKey(label, hint)}

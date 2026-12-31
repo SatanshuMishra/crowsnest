@@ -136,7 +136,7 @@
 </script>
 
 {#snippet art(entry: ChartMap, large: boolean)}
-  <span class="map-art" class:large>
+  <span class={["map-art", { large }]}>
     {#await mapImage(entry.id, "water") then src}
       {#if src}<img {src} alt="" />{/if}
     {/await}
@@ -191,8 +191,8 @@
       </section>
       <section class="detail" aria-live="polite" aria-label="Chosen map">
         {#if map}
-          {@const size = map.imageKm}
-          {@const origin = playableOrigin(map)}
+          {const size = $derived(map.imageKm)}
+          {const origin = $derived(playableOrigin(map))}
           <div class="preview">
             {@render art(map, true)}
             <svg viewBox="0 0 {size} {size}" class="layout" aria-hidden="true">
@@ -207,8 +207,8 @@
                 />
               {/if}
               {#each mode.caps as cap, index (index)}
-                {@const side = sideOfTeam(cap.team, team)}
-                {@const tone = side === "neutral" ? "var(--plan-cap)" : colorVar(side)}
+                {const side = $derived(sideOfTeam(cap.team, team))}
+                {const tone = $derived(side === "neutral" ? "var(--plan-cap)" : colorVar(side))}
                 <circle
                   cx={cap.x}
                   cy={cap.y}
@@ -239,7 +239,7 @@
           <fieldset class="modes">
             <legend>Layout</legend>
             {#each modes as entry (entry.id)}
-              <label class="mode" class:unseen={entry.unseen}>
+              <label class={["mode", { unseen: entry.unseen }]}>
                 <input type="radio" name="{id}-mode" value={entry.id} checked={entry.id === mode.id} onchange={() => (modeId = entry.id)} />
                 <span class="mode-name">{entry.label}</span>
                 <span class="mode-meta">{capCount(entry)}</span>
@@ -251,7 +251,7 @@
               <span class="field-label" id="{id}-start">We start</span>
               <div class="segmented" role="group" aria-labelledby="{id}-start">
                 {#each TEAMS as entry (entry)}
-                  {@const side = sides[entry]}
+                  {const side = $derived(sides[entry])}
                   <button type="button" aria-pressed={team === entry} onclick={() => (team = entry)}>
                     {side ? sideLabel(side) : `Team ${entry + 1}`}
                   </button>

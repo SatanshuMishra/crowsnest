@@ -28,8 +28,7 @@
   {#if update.status === "available" || update.status === "downloading" || update.status === "ready"}
     <div
       bind:this={pill}
-      class="pill"
-      class:trailing-text={trailingText}
+      class={["pill", { "trailing-text": trailingText }]}
       tabindex="-1"
       role="group"
       aria-label="Crowsnest update"
@@ -53,8 +52,7 @@
       {:else if update.status === "downloading"}
         <span class="text">Downloading <span class="num">{update.version}</span></span>
         <div
-          class="bar"
-          class:indeterminate={update.percent === null}
+          class={["bar", { indeterminate: update.percent === null }]}
           role="progressbar"
           aria-label="Update download"
           aria-valuemin={0}

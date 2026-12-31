@@ -23,7 +23,7 @@
   }
 </script>
 
-<div class="toggle-row" class:disabled>
+<div class={["toggle-row", { disabled }]}>
   <div class="text">
     <label for={id} id="{id}-label">{label}</label>
     {#if description}

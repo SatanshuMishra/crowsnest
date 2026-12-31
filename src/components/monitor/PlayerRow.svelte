@@ -99,9 +99,7 @@
   bind:this={row}
   tabindex="0"
   data-row={rowKey}
-  class:me={isMe}
-  class:edge={highlight !== null && settings.highlight === "edge"}
-  class:fill={highlight !== null && settings.highlight === "fill"}
+  class={{ me: isMe, edge: highlight !== null && settings.highlight === "edge", fill: highlight !== null && settings.highlight === "fill" }}
   style:--row-tier={highlight ? tierColor(highlight) : undefined}
   aria-busy={stats.kind === "pending" || undefined}
   aria-describedby={describedBy}
@@ -159,8 +157,8 @@
     </td>
   {:else if lines}
     {#each groups as group (group.scope)}
-      {@const gap = gapFor(group, lines)}
-      {@const waiting = stats.kind === "loaded" && awaitsShipStats(stats, group.scope, null)}
+      {const gap = $derived(gapFor(group, lines))}
+      {const waiting = $derived(stats.kind === "loaded" && awaitsShipStats(stats, group.scope, null))}
       {#if gap !== null && !waiting && group.columns.length >= MESSAGE_COLUMNS}
         <td
           class="message"
@@ -173,7 +171,7 @@
         </td>
       {:else}
         {#each group.columns as column (column.id)}
-          {@const value = columnValue(column, lines)}
+          {const value = $derived(columnValue(column, lines))}
           <StatCell
             kind={column.kind}
             label={column.name + suffix}

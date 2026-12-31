@@ -141,7 +141,7 @@
             <tr>
               <th scope="row">{row.name}</th>
               {#each group.columns as column (column.id)}
-                {@const value = column.line ? lineValue(column.line, row.kind) : null}
+                {const value = $derived(column.line ? lineValue(column.line, row.kind) : null)}
                 <StatCell
                   kind={row.kind}
                   label="{row.name}, {group.name.toLowerCase()}, {column.spoken}"

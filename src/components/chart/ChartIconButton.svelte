@@ -39,8 +39,7 @@
   bind:this={element}
   {...rest}
   {type}
-  class="icon-button {className}"
-  class:small
+  class={["icon-button", className, { small }]}
   aria-label={label}
   title={withKey(tip ?? label, hint)}
   aria-pressed={pressed}

@@ -41,7 +41,7 @@
     <span class="skeleton" aria-hidden="true"><span class="sample">{placeholderFor(kind)}</span></span>
   </td>
 {:else}
-  <td class="num stat" class:missing={text === MISSING} style:color title="{label}: {spoken}" aria-label={spoken}>
+  <td class={["num stat", { missing: text === MISSING }]} style:color title="{label}: {spoken}" aria-label={spoken}>
     {text}
   </td>
 {/if}

@@ -9,7 +9,7 @@
   let { checked, label, onchange, small = false }: Props = $props();
 </script>
 
-<button type="button" role="switch" class="switch-row" class:small aria-checked={checked} onclick={() => onchange(!checked)}>
+<button type="button" role="switch" class={["switch-row", { small }]} aria-checked={checked} onclick={() => onchange(!checked)}>
   <span class="track" aria-hidden="true"></span>
   <span class="text">{label}</span>
 </button>

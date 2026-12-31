@@ -105,12 +105,11 @@
     </label>
     <ul class="sections">
       {#each SECTIONS as entry (entry.key)}
-        {@const selected = !searching && entry.key === section}
+        {const selected = $derived(!searching && entry.key === section)}
         <li>
           <button
             type="button"
-            class="section-link"
-            class:selected
+            class={["section-link", { selected }]}
             aria-current={selected ? "true" : undefined}
             onclick={() => go(entry.key)}
           >

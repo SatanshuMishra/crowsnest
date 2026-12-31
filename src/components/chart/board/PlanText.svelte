@@ -17,7 +17,7 @@
   const width = $derived(textWidth(element.text, size));
 </script>
 
-<g data-id={element.id} class="el text" class:hover>
+<g data-id={element.id} class={["el text", { hover }]}>
   <Pinned at={element.at} {k}>
     <rect x="-4" y={-size * 0.75} width={width + 8} height={size * 1.5} class="hit-fill-box" />
     <text font-size={size} class="board-text" style:fill={colorVar(element.color)} dominant-baseline="middle">{element.text || " "}</text>

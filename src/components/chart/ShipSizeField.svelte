@@ -48,8 +48,7 @@
     <div class="size-row">
       <input
         type="range"
-        class="size-range"
-        class:mixed
+        class={["size-range", { mixed }]}
         min={SHIP_SIZE_MIN}
         max={SHIP_SIZE_MAX}
         step="1"

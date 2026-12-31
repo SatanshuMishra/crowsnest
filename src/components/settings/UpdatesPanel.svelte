@@ -95,8 +95,7 @@
       </p>
       <div class="progress">
         <div
-          class="bar"
-          class:indeterminate={update.percent === null}
+          class={["bar", { indeterminate: update.percent === null }]}
           role="progressbar"
           aria-label="Update download"
           aria-valuemin={0}

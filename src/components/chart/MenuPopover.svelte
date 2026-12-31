@@ -131,8 +131,7 @@
     {:else}
       <button
         type="button"
-        class="item"
-        class:danger={entry.danger}
+        class={["item", { danger: entry.danger }]}
         role="menuitem"
         tabindex="-1"
         aria-disabled={entry.disabled || undefined}

@@ -39,13 +39,13 @@
   }
 </script>
 
-<div class="segmented" class:compact role="radiogroup" aria-label={label} tabindex="-1" {onkeydown}>
+<div class={["segmented", { compact }]} role="radiogroup" aria-label={label} tabindex="-1" {onkeydown}>
   {#each options as option, index (option.value)}
-    {@const visual = option.icon !== undefined || option.line !== undefined}
+    {const visual = $derived(option.icon !== undefined || option.line !== undefined)}
     <button
       type="button"
       role="radio"
-      class:visual
+      class={{ visual }}
       aria-checked={option.value === value}
       aria-label={visual ? option.label : undefined}
       title={withKey(option.label, option.hint)}

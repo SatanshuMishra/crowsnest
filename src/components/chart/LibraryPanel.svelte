@@ -377,21 +377,16 @@
 {/snippet}
 
 {#snippet planRow(plan: Plan, place: RowPlace)}
-  {@const movable = place === "tree"}
+  {const movable = $derived(place === "tree")}
   {#if movable && chrome.renaming === plan.id}
     <li class="plan-row editing">{@render renameField(plan.id, plan.name, "Plan name", PLAN_NAME_LIMIT)}</li>
   {:else}
-    {@const current = plan.id === chart.ui.planId}
-    {@const key = planKey(plan, place)}
-    {@const menuOpen = isOpen(key)}
-    {@const isPicked = picked.length > 1 && picked.includes(plan.id)}
+    {const current = $derived(plan.id === chart.ui.planId)}
+    {const key = $derived(planKey(plan, place))}
+    {const menuOpen = $derived(isOpen(key))}
+    {const isPicked = $derived(picked.length > 1 && picked.includes(plan.id))}
     <li
-      class="plan-row"
-      class:picked={isPicked}
-      class:current
-      class:menu-open={menuOpen}
-      class:dragging={dragging === plan.id}
-      class:drop-before={movable && drop?.beforeId === plan.id}
+      class={["plan-row", { picked: isPicked, current, "menu-open": menuOpen, dragging: dragging === plan.id, "drop-before": movable && drop?.beforeId === plan.id }]}
       data-plan={movable ? plan.id : undefined}
       draggable={movable && !menuOpen}
       ondragstart={(event) => movable && dragStart(event, plan.id)}
@@ -452,15 +447,14 @@
 
   <ul class="groups" bind:this={list} ondragover={dragOver} ondragleave={dragLeave} ondrop={dropPlan}>
     {#each groups as view (view.group.id)}
-      {@const group = view.group}
-      {@const key = groupKey(group)}
+      {const group = $derived(view.group)}
+      {const key = $derived(groupKey(group))}
       <li
-        class="group"
-        class:drop-into={drop?.groupId === group.id && drop.beforeId === null}
+        class={["group", { "drop-into": drop?.groupId === group.id && drop.beforeId === null }]}
         data-group={group.id}
         oncontextmenu={(event) => groupContext(event, group)}
       >
-        <div class="group-head" class:menu-open={isOpen(key)}>
+        <div class={["group-head", { "menu-open": isOpen(key) }]}>
           {#if chrome.renaming === group.id}
             {@render renameField(group.id, group.name, "Group name", GROUP_NAME_LIMIT)}
           {:else}
@@ -505,7 +499,7 @@
       <li class="group-empty">No plan or map matches “{query.trim()}”.</li>
     {/if}
     {#if leaving}
-      <li class="top-drop" class:drop-into={drop?.groupId === null}>Drop here to move it to the top level</li>
+      <li class={["top-drop", { "drop-into": drop?.groupId === null }]}>Drop here to move it to the top level</li>
     {/if}
   </ul>
 

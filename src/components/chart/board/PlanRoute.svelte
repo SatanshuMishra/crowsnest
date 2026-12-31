@@ -23,7 +23,7 @@
   const end = $derived(element.points.at(-1));
 </script>
 
-<g data-id={element.id} class="el route" class:hover>
+<g data-id={element.id} class={["el route", { hover }]}>
   <StrokePair {d} {tone} width={element.width} dash={element.dash} />
   <ArrowHeads {heads} {tone} width={element.width} />
   <path {d} class="hit-stroke" vector-effect="non-scaling-stroke" />

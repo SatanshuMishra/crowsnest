@@ -311,7 +311,7 @@
 {/snippet}
 
 {#snippet itemGrid(group: ItemGroup, tiles: readonly LoadoutTile[])}
-  {@const itemStop = flatTabStop(tiles.length, itemFocus[group])}
+  {const itemStop = $derived(flatTabStop(tiles.length, itemFocus[group]))}
   <div
     class="grid"
     role="group"
@@ -325,14 +325,10 @@
       <span class="cost-label" aria-hidden="true"></span>
       <div class="tiles">
         {#each tiles as tile, index (tile.key)}
-          {@const isOpen = card?.tile === tile.key}
+          {const isOpen = $derived(card?.tile === tile.key)}
           <button
             type="button"
-            class="tile"
-            class:fitted={group === "upgrades" && tile.item !== null}
-            class:empty={tile.item === null}
-            class:flag={group === "signals"}
-            class:open={isOpen}
+            class={["tile", { fitted: group === "upgrades" && tile.item !== null, empty: tile.item === null, flag: group === "signals", open: isOpen }]}
             data-tile={tile.key}
             tabindex={index === itemStop ? 0 : -1}
             aria-label={tile.label}
@@ -409,14 +405,12 @@
           <span class="cost-label num" aria-hidden="true">{row.cost}</span>
           <div class="tiles" role="group" aria-label={pointsLabel(row.cost)}>
             {#each row.skills as skill (skill.id)}
-              {@const tile = skillTileKey(skill.id)}
-              {@const isLearned = learnedIds.has(skill.id)}
-              {@const isOpen = card?.tile === tile}
+              {const tile = $derived(skillTileKey(skill.id))}
+              {const isLearned = $derived(learnedIds.has(skill.id))}
+              {const isOpen = $derived(card?.tile === tile)}
               <button
                 type="button"
-                class="tile"
-                class:learned={isLearned}
-                class:open={isOpen}
+                class={["tile", { learned: isLearned, open: isOpen }]}
                 style:grid-column={String(skill.column)}
                 data-tile={tile}
                 tabindex={skill.id === stop ? 0 : -1}

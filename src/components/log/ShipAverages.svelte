@@ -54,7 +54,7 @@
         <tr>
           <th scope="row">{plainStatName(kind)}</th>
           {#each columns as column (column.id)}
-            {@const value = column.line ? lineValue(column.line, kind) : null}
+            {const value = $derived(column.line ? lineValue(column.line, kind) : null)}
             <StatCell
               {kind}
               label="{statName(kind)}, {column.name}"

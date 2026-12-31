@@ -36,7 +36,7 @@
 </script>
 
 {#snippet row(entry: LogEntry)}
-  {@const tier = rated ? personalRatingTier(entry.personalRating) : null}
+  {const tier = $derived(rated ? personalRatingTier(entry.personalRating) : null)}
   <tr>
     <th scope="row" class="quiet num" title={entryTitle(entry)}>{entryTime(entry)}</th>
     <td class="place" title={entry.battles > 1 ? "Counted together, shown as averages" : undefined}>

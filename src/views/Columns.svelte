@@ -79,7 +79,7 @@
     <ColumnPresets {choice} />
     <div class="bar" bind:offsetHeight={barHeight}>
       <TabList label="Columns" tabs={TABS} value={tab} idPrefix={id} onchange={show} />
-      <p class="count" class:nudged={choice.nudged} aria-live="polite">
+      <p class={["count", { nudged: choice.nudged }]} aria-live="polite">
         <span class="num">{choice.columns.length} of {MAX_COLUMNS} columns</span>
         {#if choice.full}<span class="hint">Clear one to add another</span>{/if}
       </p>

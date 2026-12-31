@@ -80,7 +80,7 @@
       {/each}
     {:else}
       {#each rows as member (member.accountId)}
-        <tr data-row={member.accountId} class:here={inBattle.has(member.name)}>
+        <tr data-row={member.accountId} class={{ here: inBattle.has(member.name) }}>
           <th scope="row">
             <span class="clip">
               <button type="button" title="Open {member.name} on wows-numbers.com" onclick={() => onmember(member)}>
@@ -98,7 +98,7 @@
             <td class="message" colspan={FIGURES.length}>No random battles</td>
           {:else}
             {#each FIGURES as figure (figure.column)}
-              {@const value = member.overall[figure.column]}
+              {const value = $derived(member.overall[figure.column])}
               <StatCell
                 kind={figure.kind}
                 label={figure.name}

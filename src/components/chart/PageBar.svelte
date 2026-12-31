@@ -236,7 +236,7 @@
       onkeydown={tabKeys}
     >
       {#each pages as page, index (page.id)}
-        {@const active = page.id === activeId}
+        {const active = $derived(page.id === activeId)}
         {#if editing === page.id}
           <div class="page-tab editing" data-page={page.id} role="presentation" onfocusout={editFocusOut}>
             <input
@@ -261,8 +261,7 @@
           </div>
         {:else}
           <div
-            class="page-tab"
-            class:active
+            class={["page-tab", { active }]}
             data-page={page.id}
             role="presentation"
             draggable={menu?.pageId !== page.id}

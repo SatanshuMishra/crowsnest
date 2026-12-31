@@ -15,7 +15,7 @@
 
 <g class="onion" data-layer="onion" pointer-events="none">
   {#each ghosts as ghost (ghost.ship.id)}
-    {@const ship = ghost.ship}
+    {const ship = $derived(ghost.ship)}
     {#if ghost.to}
       <line x1={ship.x} y1={ship.y} x2={ghost.to[0]} y2={ghost.to[1]} class="halo-line" stroke-width="4" vector-effect="non-scaling-stroke" />
       <line

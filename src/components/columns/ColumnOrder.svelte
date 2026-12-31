@@ -42,7 +42,7 @@
 
 <p class="note">Top to bottom here is left to right in the table.</p>
 <p class="visually-hidden" aria-live="polite">{moves.announcement}</p>
-<div class="groups" class:dragging={moves.lifted !== null} bind:this={lists}>
+<div class={["groups", { dragging: moves.lifted !== null }]} bind:this={lists}>
   {#each groups as group, groupIndex (group.scope)}
     <section aria-label={group.label}>
       <header>
@@ -73,7 +73,7 @@
       </header>
       <ol>
         {#each group.columns as column, index (column.id)}
-          <li class:lifted={moves.lifted === column.id}>
+          <li class={{ lifted: moves.lifted === column.id }}>
             <span
               class="grip"
               role="presentation"

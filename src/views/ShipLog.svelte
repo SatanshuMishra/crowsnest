@@ -59,7 +59,7 @@
     </header>
 
     {#if log?.state.kind === "ready" && sheet && settings}
-      <p class="count" class:late={log.count.kind === "late"} aria-live="polite">
+      <p class={["count", { late: log.count.kind === "late" }]} aria-live="polite">
         {#if log.count.kind === "counting"}<Icon name="refresh" size={14} />{/if}
         {countLabel(log.count)}
       </p>

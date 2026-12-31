@@ -92,12 +92,12 @@
         </thead>
         <tbody>
           {#each players as player (player.name)}
-            {@const lines = playerLines(player.stats, false)}
+            {const lines = $derived(playerLines(player.stats, false))}
             <tr>
               <th scope="row">{player.name}</th>
               {#each scopes as scope (scope)}
-                {@const value = lines ? columnValue({ scope, kind }, lines) : null}
-                {@const rated = isTierable(scope, kind)}
+                {const value = $derived(lines ? columnValue({ scope, kind }, lines) : null)}
+                {const rated = $derived(isTierable(scope, kind))}
                 <StatCell
                   {kind}
                   label="{plainStatName(kind)}, {scopeLabel(scope)}"

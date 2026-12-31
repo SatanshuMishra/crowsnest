@@ -75,8 +75,7 @@
 </script>
 
 <section
-  class="team {side}"
-  class:stacked
+  class={["team", side, { stacked }]}
   aria-labelledby={summary ? `${id}-title` : undefined}
   aria-label={summary ? undefined : title}
 >
@@ -88,7 +87,7 @@
     <p class="visually-hidden">{reason}</p>
   {/if}
   <div class="scroll" bind:clientWidth={tableWidth}>
-    <table class:cramped>
+    <table class={{ cramped }}>
       <caption class="visually-hidden">{title}</caption>
       <colgroup span="2"></colgroup>
       {#each groups as group (group.scope)}

@@ -17,7 +17,7 @@
   const tone = $derived(colorVar(element.color));
 </script>
 
-<g data-id={element.id} class="el marker" class:hover>
+<g data-id={element.id} class={["el marker", { hover }]}>
   <Pinned at={element.at} {k}>
     <circle r={MARKER_PX} class="marker-disc" style:stroke={tone} />
     <g class="marker-glyph" transform="translate(-8.25 -8.25)" style:color={tone}>

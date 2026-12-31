@@ -26,13 +26,9 @@ function onMouseDown(event: MouseEvent): void {
   }
 }
 
-export function windowDrag(node: HTMLElement) {
+export function windowDrag(node: HTMLElement): () => void {
   node.addEventListener("mousedown", onMouseDown);
-  return {
-    destroy() {
-      node.removeEventListener("mousedown", onMouseDown);
-    },
-  };
+  return () => node.removeEventListener("mousedown", onMouseDown);
 }
 
 export type BeforeClose = () => Promise<void>;

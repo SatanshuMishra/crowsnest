@@ -38,8 +38,6 @@ The installer lands in `src-tauri/target/release/bundle/nsis/` and needs no key.
 
 ```powershell
 npx tauri signer sign --app-version 0.1.0 -f $HOME\.tauri\crowsnest.key src-tauri\target\release\bundle\nsis\Crowsnest_0.1.0_x64-setup.exe
-eleaseundle
-sis\Crowsnest_0.1.0_x64-setup.exe
 ```
 
 The CLI asks for the key's password, or reads it from `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.

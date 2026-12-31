@@ -58,7 +58,7 @@
       <p class="impact-title">{content.heading}</p>
       <dl>
         {#each content.lines as line, index (index)}
-          {@const spoken = spokenEffect(line.effect)}
+          {const spoken = $derived(spokenEffect(line.effect))}
           <dt>{line.label}</dt>
           <dd class="num">
             <s class="before">{line.before}</s><span class="visually-hidden"> to </span><span

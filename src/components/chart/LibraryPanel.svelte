@@ -377,14 +377,14 @@
 {/snippet}
 
 {#snippet planRow(plan: Plan, place: RowPlace)}
-  {@const movable = place === "tree"}
+  {const movable = $derived(place === "tree")}
   {#if movable && chrome.renaming === plan.id}
     <li class="plan-row editing">{@render renameField(plan.id, plan.name, "Plan name", PLAN_NAME_LIMIT)}</li>
   {:else}
-    {@const current = plan.id === chart.ui.planId}
-    {@const key = planKey(plan, place)}
-    {@const menuOpen = isOpen(key)}
-    {@const isPicked = picked.length > 1 && picked.includes(plan.id)}
+    {const current = $derived(plan.id === chart.ui.planId)}
+    {const key = $derived(planKey(plan, place))}
+    {const menuOpen = $derived(isOpen(key))}
+    {const isPicked = $derived(picked.length > 1 && picked.includes(plan.id))}
     <li
       class="plan-row"
       class:picked={isPicked}
@@ -452,8 +452,8 @@
 
   <ul class="groups" bind:this={list} ondragover={dragOver} ondragleave={dragLeave} ondrop={dropPlan}>
     {#each groups as view (view.group.id)}
-      {@const group = view.group}
-      {@const key = groupKey(group)}
+      {const group = $derived(view.group)}
+      {const key = $derived(groupKey(group))}
       <li
         class="group"
         class:drop-into={drop?.groupId === group.id && drop.beforeId === null}

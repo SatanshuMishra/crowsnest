@@ -105,7 +105,7 @@
     </label>
     <ul class="sections">
       {#each SECTIONS as entry (entry.key)}
-        {@const selected = !searching && entry.key === section}
+        {const selected = $derived(!searching && entry.key === section)}
         <li>
           <button
             type="button"

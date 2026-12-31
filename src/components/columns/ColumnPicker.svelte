@@ -66,14 +66,14 @@
         <th scope="rowgroup" colspan={SCOPES.length + 1}>{family.title}</th>
       </tr>
       {#each family.kinds as kind (kind)}
-        {@const notice = statNotice(kind)}
+        {const notice = $derived(statNotice(kind))}
         <tr class="stat" {@attach tip.explains({ type: "stat", kind })}>
           <th scope="row">
             {plainStatName(kind)}
             {#if notice}<span class="notice">{notice}</span>{/if}
           </th>
           {#each SCOPES as scope (scope)}
-            {@const id = columnId(scope, kind)}
+            {const id = $derived(columnId(scope, kind))}
             <td>
               {#if offers(scope, kind)}
                 <label class:locked={locked(id)}>

@@ -191,8 +191,8 @@
       </section>
       <section class="detail" aria-live="polite" aria-label="Chosen map">
         {#if map}
-          {@const size = map.imageKm}
-          {@const origin = playableOrigin(map)}
+          {const size = $derived(map.imageKm)}
+          {const origin = $derived(playableOrigin(map))}
           <div class="preview">
             {@render art(map, true)}
             <svg viewBox="0 0 {size} {size}" class="layout" aria-hidden="true">
@@ -207,8 +207,8 @@
                 />
               {/if}
               {#each mode.caps as cap, index (index)}
-                {@const side = sideOfTeam(cap.team, team)}
-                {@const tone = side === "neutral" ? "var(--plan-cap)" : colorVar(side)}
+                {const side = $derived(sideOfTeam(cap.team, team))}
+                {const tone = $derived(side === "neutral" ? "var(--plan-cap)" : colorVar(side))}
                 <circle
                   cx={cap.x}
                   cy={cap.y}
@@ -251,7 +251,7 @@
               <span class="field-label" id="{id}-start">We start</span>
               <div class="segmented" role="group" aria-labelledby="{id}-start">
                 {#each TEAMS as entry (entry)}
-                  {@const side = sides[entry]}
+                  {const side = $derived(sides[entry])}
                   <button type="button" aria-pressed={team === entry} onclick={() => (team = entry)}>
                     {side ? sideLabel(side) : `Team ${entry + 1}`}
                   </button>

@@ -105,13 +105,13 @@
 </section>
 
 {#each FLEETS as fleet (fleet.side)}
-  {@const list = ships.filter((ship) => ship.side === fleet.side)}
+  {const list = $derived(ships.filter((ship) => ship.side === fleet.side))}
   <section class="inspector-section">
     <h3 class="section-label">{fleet.label}</h3>
     {#if list.length}
       <ul class="fleet-list">
         {#each list as ship (ship.id)}
-          {@const meta = fleetMeta(ship)}
+          {const meta = $derived(fleetMeta(ship))}
           <li>
             <button type="button" class="fleet-row" onclick={() => select(ship.id)}>
               <ClassGlyph cls={ship.cls} side={ship.side} state={ship.state} size={16} />

@@ -98,7 +98,7 @@
             <td class="message" colspan={FIGURES.length}>No random battles</td>
           {:else}
             {#each FIGURES as figure (figure.column)}
-              {@const value = member.overall[figure.column]}
+              {const value = $derived(member.overall[figure.column])}
               <StatCell
                 kind={figure.kind}
                 label={figure.name}

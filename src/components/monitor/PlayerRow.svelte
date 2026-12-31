@@ -159,8 +159,8 @@
     </td>
   {:else if lines}
     {#each groups as group (group.scope)}
-      {@const gap = gapFor(group, lines)}
-      {@const waiting = stats.kind === "loaded" && awaitsShipStats(stats, group.scope, null)}
+      {const gap = $derived(gapFor(group, lines))}
+      {const waiting = $derived(stats.kind === "loaded" && awaitsShipStats(stats, group.scope, null))}
       {#if gap !== null && !waiting && group.columns.length >= MESSAGE_COLUMNS}
         <td
           class="message"
@@ -173,7 +173,7 @@
         </td>
       {:else}
         {#each group.columns as column (column.id)}
-          {@const value = columnValue(column, lines)}
+          {const value = $derived(columnValue(column, lines))}
           <StatCell
             kind={column.kind}
             label={column.name + suffix}

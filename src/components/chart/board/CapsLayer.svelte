@@ -17,7 +17,7 @@
 
 <g pointer-events="none">
   {#each caps as cap, index (index)}
-    {@const side = sideOfTeam(cap.team, team)}
+    {const side = $derived(sideOfTeam(cap.team, team))}
     <g class="cap" style:--cap={capTone(side)}>
       <circle cx={cap.x} cy={cap.y} r={cap.r} class="cap-zone" vector-effect="non-scaling-stroke" />
       <Pinned at={[cap.x, cap.y]} {k}>

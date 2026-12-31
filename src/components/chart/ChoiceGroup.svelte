@@ -41,7 +41,7 @@
 
 <div class="segmented" class:compact role="radiogroup" aria-label={label} tabindex="-1" {onkeydown}>
   {#each options as option, index (option.value)}
-    {@const visual = option.icon !== undefined || option.line !== undefined}
+    {const visual = $derived(option.icon !== undefined || option.line !== undefined)}
     <button
       type="button"
       role="radio"

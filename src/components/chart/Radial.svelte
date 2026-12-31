@@ -383,14 +383,14 @@
     {/each}
   </svg>
   {#each shown as ring (ring.key)}
-    {@const place = placeOf(ring)}
-    {@const isTop = !ring.leaving && ring === top}
-    {@const depth = stack.indexOf(ring)}
-    {@const count = ring.items.length}
-    {@const angles = itemAngles(count)}
-    {@const span = wedgeSpan(count)}
-    {@const crumbs = crumbsOf(ring)}
-    {@const chosen = ring.chosen === null ? undefined : ring.items[ring.chosen]}
+    {const place = $derived(placeOf(ring))}
+    {const isTop = $derived(!ring.leaving && ring === top)}
+    {const depth = $derived(stack.indexOf(ring))}
+    {const count = $derived(ring.items.length)}
+    {const angles = $derived(itemAngles(count))}
+    {const span = $derived(wedgeSpan(count))}
+    {const crumbs = $derived(crumbsOf(ring))}
+    {const chosen = $derived(ring.chosen === null ? undefined : ring.items[ring.chosen])}
     <div
       class="radial-ring"
       class:top={isTop}
@@ -405,10 +405,10 @@
       <div class="radial-disc"></div>
       <svg class="radial-svg" aria-hidden={!isTop} viewBox="{-OUTER} {-OUTER} {SIZE} {SIZE}" width={SIZE} height={SIZE}>
         {#each ring.items as item, index (index)}
-          {@const angle = angles[index] ?? 0}
-          {@const [ix, iy] = polar(ICON_R, angle)}
-          {@const [kx, ky] = polar(OUTER - 11, angle)}
-          {@const hover = isTop && hovered?.kind === "item" && hovered.index === index}
+          {const angle = $derived(angles[index] ?? 0)}
+          {const [ix, iy] = $derived(polar(ICON_R, angle))}
+          {const [kx, ky] = $derived(polar(OUTER - 11, angle))}
+          {const hover = $derived(isTop && hovered?.kind === "item" && hovered.index === index)}
           <g
             id={wedgeId(ring, index)}
             class="wedge"

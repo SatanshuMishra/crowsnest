@@ -228,7 +228,7 @@
             {#if link || notesLink}
               <div class="links" class:quiet={link === null}>
                 {#if link}
-                  {@const opens = link.opens}
+                  {const opens = $derived(link.opens)}
                   <Button onclick={() => close(opens)}>
                     {link.label}
                     <Icon name="next" />

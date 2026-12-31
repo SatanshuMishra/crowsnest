@@ -158,7 +158,7 @@
   {#if ranges.length}
     <ul class="range-list">
       {#each ranges as kind (kind.id)}
-        {@const value = catalog.rangeValue(ship, kind.id)}
+        {const value = $derived(catalog.rangeValue(ship, kind.id))}
         <li class="range-row">
           <ChartSwitch label={kind.label} checked={ship.rings.includes(kind.id)} onchange={() => toggleRing([ship.id], kind.id)} />
           {#if kind.id === "torp" && stats.torp.length > 1}

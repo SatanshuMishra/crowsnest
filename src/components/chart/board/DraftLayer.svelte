@@ -47,7 +47,7 @@
     {@render line(segment)}
   {/if}
   {#if draft.circle}
-    {@const [cx, cy] = draft.circle.c}
+    {const [cx, cy] = $derived(draft.circle.c)}
     <circle {cx} {cy} r={draft.circle.r} class="draft-line" vector-effect="non-scaling-stroke" />
     <BoardLabel at={[cx, cy - draft.circle.r]} {k} text="{draft.circle.r.toFixed(2)} km" size={11} dy={-6} measure />
   {/if}

@@ -39,8 +39,8 @@
     </thead>
     <tbody>
       {#each ROWS as row (row.key)}
-        {@const best = sheet.accountBests[row.key]}
-        {@const fresh = row.from !== null && setThisSession(sheet, row.from)}
+        {const best = $derived(sheet.accountBests[row.key])}
+        {const fresh = $derived(row.from !== null && setThisSession(sheet, row.from))}
         <tr>
           <th scope="row">{row.name}{#if fresh}<span class="fresh">New this session</span>{/if}</th>
           <td class="end num value">{row.format(sheet.record[row.key])}</td>

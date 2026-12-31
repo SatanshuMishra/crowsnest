@@ -6,7 +6,7 @@ Releases are automated. Nobody edits a version number by hand.
 
 1. Every commit on `main` follows [Conventional Commits](https://www.conventionalcommits.org/): `feat:` adds a feature, `fix:` fixes a bug, `feat!:` or a `BREAKING CHANGE:` footer marks a breaking change.
 2. On each push to `main`, the Release workflow runs release-please. It keeps one open pull request titled `chore(main): release X.Y.Z` that bumps the version in `package.json` and `src-tauri/Cargo.toml` and writes `CHANGELOG.md`.
-3. Merging that pull request tags `vX.Y.Z` and creates the GitHub release. Two jobs then finish it:
+3. Merging that pull request tags `vX.Y.Z` and creates the GitHub release. Two jobs then finish it. Both check out the commit that was tagged, so another pull request merged at the same moment cannot change what is built:
    - **Build installer** runs on `windows-latest` and compiles the unsigned NSIS installer. It is the only job that runs project dependencies, and it never sees the signing key.
    - **Sign and publish** runs on `ubuntu-latest` and runs no project code beyond the Tauri CLI, installed from the lockfile with install scripts off. It signs the installer with the version bound into the signature, writes `latest.json`, and uploads the installer, its `.sig` and `latest.json` to the release.
 4. Installed copies of Crowsnest read `latest.json` from the newest release. They verify the signature against the public key compiled into the app, and refuse an update whose signed version differs from the version `latest.json` announces (`requireSignedVersion`).
@@ -38,8 +38,6 @@ The installer lands in `src-tauri/target/release/bundle/nsis/` and needs no key.
 
 ```powershell
 npx tauri signer sign --app-version 0.1.0 -f $HOME\.tauri\crowsnest.key src-tauri\target\release\bundle\nsis\Crowsnest_0.1.0_x64-setup.exe
-eleaseundle
-sis\Crowsnest_0.1.0_x64-setup.exe
 ```
 
 The CLI asks for the key's password, or reads it from `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.

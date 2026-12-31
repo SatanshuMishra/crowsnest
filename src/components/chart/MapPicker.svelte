@@ -136,7 +136,7 @@
 </script>
 
 {#snippet art(entry: ChartMap, large: boolean)}
-  <span class="map-art" class:large>
+  <span class={["map-art", { large }]}>
     {#await mapImage(entry.id, "water") then src}
       {#if src}<img {src} alt="" />{/if}
     {/await}
@@ -239,7 +239,7 @@
           <fieldset class="modes">
             <legend>Layout</legend>
             {#each modes as entry (entry.id)}
-              <label class="mode" class:unseen={entry.unseen}>
+              <label class={["mode", { unseen: entry.unseen }]}>
                 <input type="radio" name="{id}-mode" value={entry.id} checked={entry.id === mode.id} onchange={() => (modeId = entry.id)} />
                 <span class="mode-name">{entry.label}</span>
                 <span class="mode-meta">{capCount(entry)}</span>

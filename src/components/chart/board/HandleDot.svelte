@@ -20,11 +20,7 @@
   {cx}
   {cy}
   {r}
-  class="handle"
-  class:insert={variant === "insert"}
-  class:bend={variant === "bend"}
-  class:rotate={variant === "rotate"}
-  class:grabbable={handle !== null}
+  class={["handle", { insert: variant === "insert", bend: variant === "bend", rotate: variant === "rotate", grabbable: handle !== null }]}
   data-handle={handle ? handleKey(handle) : undefined}
 />
 

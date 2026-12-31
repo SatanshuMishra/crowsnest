@@ -19,7 +19,7 @@
   const tone = $derived(colorVar(element.color));
 </script>
 
-<g data-id={element.id} class="el arrow" class:hover>
+<g data-id={element.id} class={["el arrow", { hover }]}>
   <StrokePair {d} {tone} width={element.width} dash={element.dash} />
   <ArrowHeads {heads} {tone} width={element.width} />
   <path {d} class="hit-stroke" vector-effect="non-scaling-stroke" />

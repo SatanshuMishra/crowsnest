@@ -34,8 +34,7 @@
 </script>
 
 <input
-  class="text-editor"
-  class:large={size === "lg"}
+  class={["text-editor", { large: size === "lg" }]}
   style:left="{left}px"
   style:font-size="{FONT_PX[size]}px"
   style:top="{top}px"

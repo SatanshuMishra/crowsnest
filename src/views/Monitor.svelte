@@ -117,7 +117,7 @@
           <p class="note">{leftOutNote(settings.columns, source)}</p>
         {/if}
         {#key battle.id}
-          <div class="teams" class:stacked>
+          <div class={["teams", { stacked }]}>
             <TeamTable
               side="allies"
               title="Allies"

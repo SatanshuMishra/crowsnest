@@ -32,8 +32,7 @@
 <button
   {...rest}
   {type}
-  class="icon-button"
-  class:busy={spinning}
+  class={["icon-button", { busy: spinning }]}
   aria-label={label}
   title={label}
   aria-pressed={pressed}

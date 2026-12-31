@@ -28,7 +28,7 @@
   const direction = $derived(sort?.column === column ? (sort.descending ? "descending" : "ascending") : undefined);
 </script>
 
-<th scope="col" {rowspan} class="head {align}" class:marked aria-sort={direction}>
+<th scope="col" {rowspan} class={["head", align, { marked }]} aria-sort={direction}>
   <button type="button" {title} onclick={() => onsort(column)}>
     <span class="label">
       {#if short === name}

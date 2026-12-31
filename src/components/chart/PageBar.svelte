@@ -261,8 +261,7 @@
           </div>
         {:else}
           <div
-            class="page-tab"
-            class:active
+            class={["page-tab", { active }]}
             data-page={page.id}
             role="presentation"
             draggable={menu?.pageId !== page.id}

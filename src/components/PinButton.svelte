@@ -11,8 +11,7 @@
   <div class="pin">
     <button
       type="button"
-      class="toggle"
-      class:pinned
+      class={["toggle", { pinned }]}
       aria-label="Keep on top"
       aria-pressed={pinned}
       title={hint}

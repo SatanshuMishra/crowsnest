@@ -167,7 +167,7 @@
       <dt>Replays folder</dt>
       <dd class="path">{install.replaysDir}</dd>
       <dt>Replays</dt>
-      <dd class="flag" class:off={!install.replaysEnabled}>
+      <dd class={["flag", { off: !install.replaysEnabled }]}>
         <Icon name={install.replaysEnabled ? "check" : "warning"} />
         {install.replaysEnabled ? "Turned on in the game" : "Turned off in the game"}
       </dd>

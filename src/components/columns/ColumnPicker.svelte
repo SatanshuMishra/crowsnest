@@ -76,7 +76,7 @@
             {const id = $derived(columnId(scope, kind))}
             <td>
               {#if offers(scope, kind)}
-                <label class:locked={locked(id)}>
+                <label class={{ locked: locked(id) }}>
                   <CheckMark
                     checked={chosen.has(id)}
                     locked={locked(id)}

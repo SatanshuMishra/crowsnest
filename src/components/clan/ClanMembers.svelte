@@ -80,7 +80,7 @@
       {/each}
     {:else}
       {#each rows as member (member.accountId)}
-        <tr data-row={member.accountId} class:here={inBattle.has(member.name)}>
+        <tr data-row={member.accountId} class={{ here: inBattle.has(member.name) }}>
           <th scope="row">
             <span class="clip">
               <button type="button" title="Open {member.name} on wows-numbers.com" onclick={() => onmember(member)}>

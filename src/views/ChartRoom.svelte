@@ -343,7 +343,7 @@
           <div class="options-slot">
             <ToolOptions />
           </div>
-          <p class="board-hint" class:visible={hintShown} aria-live="polite">{hintText}</p>
+          <p class={["board-hint", { visible: hintShown }]} aria-live="polite">{hintText}</p>
           <div class="hud hud-left" aria-live="off">
             <Readout />
           </div>

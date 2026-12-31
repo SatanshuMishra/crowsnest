@@ -139,12 +139,10 @@
 </script>
 
 <div class="layer">
-  <div class="scrim" class:leaving={closing !== null}></div>
+  <div class={["scrim", { leaving: closing !== null }]}></div>
   <div
     bind:this={card}
-    class="card"
-    class:wide={page?.kind === "appearance"}
-    class:leaving={closing !== null}
+    class={["card", { wide: page?.kind === "appearance", leaving: closing !== null }]}
     role="dialog"
     aria-modal="true"
     aria-labelledby="{id}-title"
@@ -160,7 +158,7 @@
 
     {#key index}
       {#if page?.kind === "appearance"}
-        <div class="page steps" class:back={direction === "back"}>
+        <div class={["page steps", { back: direction === "back" }]}>
           <header
             class="head wash"
             style:--wash="var(--wash-{wash})"
@@ -191,7 +189,7 @@
           </div>
         </div>
       {:else if page}
-        <div class="page intro" class:back={direction === "back"}>
+        <div class={["page intro", { back: direction === "back" }]}>
           <div
             class="hero wash"
             style:--wash="var(--wash-{wash})"
@@ -226,7 +224,7 @@
               </ul>
             {/if}
             {#if link || notesLink}
-              <div class="links" class:quiet={link === null}>
+              <div class={["links", { quiet: link === null }]}>
                 {#if link}
                   {const opens = $derived(link.opens)}
                   <Button onclick={() => close(opens)}>
@@ -247,7 +245,7 @@
     <footer class="foot">
       <span class="dots" aria-hidden="true">
         {#each pages as entry, position (position)}
-          <span class:current={position === index} class:seen={position < index} data-kind={entry.kind}></span>
+          <span class={{ current: position === index, seen: position < index }} data-kind={entry.kind}></span>
         {/each}
       </span>
       <div class="actions">

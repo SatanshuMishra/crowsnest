@@ -16,7 +16,7 @@
   const pattern = $derived(element.dash === "solid" ? undefined : DASHES[element.dash] || DASHES.dashed);
 </script>
 
-<g data-id={element.id} class="el area" class:hover>
+<g data-id={element.id} class={["el area", { hover }]}>
   <polygon {points} fill={tone} fill-opacity="0.16" />
   <polygon
     {points}

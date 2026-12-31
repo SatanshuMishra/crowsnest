@@ -153,8 +153,7 @@
 {#if request}
   <div
     bind:this={panel}
-    class="popover"
-    class:placed={placement !== null}
+    class={["popover", { placed: placement !== null }]}
     style:left={placement ? `${placement.left}px` : undefined}
     style:top={placement && placement.top !== null ? `${placement.top}px` : undefined}
     style:bottom={placement && placement.bottom !== null ? `${placement.bottom}px` : undefined}
@@ -217,8 +216,7 @@
         {/if}
         <li
           id={optionId(index)}
-          class="ship-option"
-          class:active={index === current}
+          class={["ship-option", { active: index === current }]}
           role="option"
           aria-selected={index === current}
           data-ship={ship.id}

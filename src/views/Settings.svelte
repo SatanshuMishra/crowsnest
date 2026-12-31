@@ -109,8 +109,7 @@
         <li>
           <button
             type="button"
-            class="section-link"
-            class:selected
+            class={["section-link", { selected }]}
             aria-current={selected ? "true" : undefined}
             onclick={() => go(entry.key)}
           >

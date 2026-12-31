@@ -65,7 +65,7 @@
   }
 </script>
 
-<div class="field" class:unavailable>
+<div class={["field", { unavailable }]}>
   <h3 id="{id}-label">{field.label}</h3>
   <div
     class="cards"

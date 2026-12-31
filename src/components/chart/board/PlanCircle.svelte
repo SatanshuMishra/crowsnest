@@ -20,7 +20,7 @@
   const [cx, cy] = $derived(element.c);
 </script>
 
-<g data-id={element.id} class="el circle" class:hover>
+<g data-id={element.id} class={["el circle", { hover }]}>
   <circle {cx} {cy} r={element.r} fill={tone} fill-opacity="0.07" stroke="none" />
   <circle
     {cx}

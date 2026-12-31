@@ -328,11 +328,7 @@
           {const isOpen = $derived(card?.tile === tile.key)}
           <button
             type="button"
-            class="tile"
-            class:fitted={group === "upgrades" && tile.item !== null}
-            class:empty={tile.item === null}
-            class:flag={group === "signals"}
-            class:open={isOpen}
+            class={["tile", { fitted: group === "upgrades" && tile.item !== null, empty: tile.item === null, flag: group === "signals", open: isOpen }]}
             data-tile={tile.key}
             tabindex={index === itemStop ? 0 : -1}
             aria-label={tile.label}
@@ -414,9 +410,7 @@
               {const isOpen = $derived(card?.tile === tile)}
               <button
                 type="button"
-                class="tile"
-                class:learned={isLearned}
-                class:open={isOpen}
+                class={["tile", { learned: isLearned, open: isOpen }]}
                 style:grid-column={String(skill.column)}
                 data-tile={tile}
                 tabindex={skill.id === stop ? 0 : -1}

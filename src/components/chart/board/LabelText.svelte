@@ -16,7 +16,7 @@
   let { text, size, x = 0, y = 0, anchor = "middle", tone = null, measure = false }: Props = $props();
 </script>
 
-<text {x} {y} font-size={size} text-anchor={anchor} class="board-label" class:measure style:fill={tone ?? undefined}>{text}</text>
+<text {x} {y} font-size={size} text-anchor={anchor} class={["board-label", { measure }]} style:fill={tone ?? undefined}>{text}</text>
 
 <style>
   .board-label {

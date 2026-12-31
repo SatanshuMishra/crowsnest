@@ -99,9 +99,7 @@
   bind:this={row}
   tabindex="0"
   data-row={rowKey}
-  class:me={isMe}
-  class:edge={highlight !== null && settings.highlight === "edge"}
-  class:fill={highlight !== null && settings.highlight === "fill"}
+  class={{ me: isMe, edge: highlight !== null && settings.highlight === "edge", fill: highlight !== null && settings.highlight === "fill" }}
   style:--row-tier={highlight ? tierColor(highlight) : undefined}
   aria-busy={stats.kind === "pending" || undefined}
   aria-describedby={describedBy}
